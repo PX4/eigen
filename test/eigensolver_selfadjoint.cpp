@@ -260,6 +260,9 @@ void selfadjointeigensolver(const MatrixType& m) {
     symmC(0, 0) = std::numeric_limits<typename MatrixType::RealScalar>::quiet_NaN();
     SelfAdjointEigenSolver<MatrixType> eiSymmNaN(symmC);
     VERIFY_IS_EQUAL(eiSymmNaN.info(), NoConvergence);
+    // No eigenvalue is known, and none of the previous decomposition remains.
+    VERIFY(eiSymmNaN.eigenvalues().array().isNaN().all());
+    VERIFY(eiSymm.compute(symmC, EigenvaluesOnly).eigenvalues().array().isNaN().all());
   }
 
   // regression test for bug 1098
@@ -1069,6 +1072,7 @@ void selfadjointeigensolver_nonfinite() {
     m << inf;
     SelfAdjointEigenSolver<Matrix<double, 1, 1>> eig(m);
     VERIFY_IS_EQUAL(eig.info(), NoConvergence);
+    VERIFY(eig.eigenvalues().array().isNaN().all());
   }
   // 1x1 NaN.
   {
@@ -1076,6 +1080,7 @@ void selfadjointeigensolver_nonfinite() {
     m << nan;
     SelfAdjointEigenSolver<Matrix<double, 1, 1>> eig(m);
     VERIFY_IS_EQUAL(eig.info(), NoConvergence);
+    VERIFY(eig.eigenvalues().array().isNaN().all());
   }
   // 1x1 -Inf.
   {
@@ -1083,6 +1088,7 @@ void selfadjointeigensolver_nonfinite() {
     m << -inf;
     SelfAdjointEigenSolver<Matrix<double, 1, 1>> eig(m);
     VERIFY_IS_EQUAL(eig.info(), NoConvergence);
+    VERIFY(eig.eigenvalues().array().isNaN().all());
   }
   // 3x3 with Inf.
   {
@@ -1090,6 +1096,7 @@ void selfadjointeigensolver_nonfinite() {
     m(1, 1) = inf;
     SelfAdjointEigenSolver<Matrix3d> eig(m);
     VERIFY_IS_EQUAL(eig.info(), NoConvergence);
+    VERIFY(eig.eigenvalues().array().isNaN().all());
   }
   // 3x3 with NaN.
   {
@@ -1097,6 +1104,7 @@ void selfadjointeigensolver_nonfinite() {
     m(0, 1) = m(1, 0) = nan;
     SelfAdjointEigenSolver<Matrix3d> eig(m);
     VERIFY_IS_EQUAL(eig.info(), NoConvergence);
+    VERIFY(eig.eigenvalues().array().isNaN().all());
   }
   // Dynamic size with Inf.
   {
@@ -1104,6 +1112,46 @@ void selfadjointeigensolver_nonfinite() {
     m(3, 3) = inf;
     SelfAdjointEigenSolver<MatrixXd> eig(m);
     VERIFY_IS_EQUAL(eig.info(), NoConvergence);
+    VERIFY(eig.eigenvalues().array().isNaN().all());
+  }
+  // computeFromTridiagonal with a non-finite entry.
+  {
+    VectorXd d = VectorXd::Ones(3), e = VectorXd::Ones(2);
+    e(1) = nan;
+    SelfAdjointEigenSolver<MatrixXd> eig;
+    eig.computeFromTridiagonal(d, e, ComputeEigenvectors);
+    VERIFY_IS_EQUAL(eig.info(), NoConvergence);
+    VERIFY(eig.eigenvalues().array().isNaN().all());
+  }
+  // A single non-finite entry at any position of the diagonal or the subdiagonal, next to finite ones. With a zero
+  // subdiagonal no rotation ever touches a trailing NaN on the diagonal.
+  for (Index n : {Index(1), Index(2), Index(3), Index(9)}) {
+    for (double bad : {nan, inf, -inf}) {
+      for (double offdiagonal : {0.0, 0.5}) {
+        for (Index pos = 0; pos < 2 * n - 1; ++pos) {
+          VectorXd d = VectorXd::LinSpaced(n, 1.0, double(n)), e = VectorXd::Constant(n - 1, offdiagonal);
+          if (pos < n)
+            d(pos) = bad;
+          else
+            e(pos - n) = bad;
+          SelfAdjointEigenSolver<MatrixXd> eig;
+          eig.computeFromTridiagonal(d, e, ComputeEigenvectors);
+          VERIFY_IS_EQUAL(eig.info(), NoConvergence);
+          VERIFY(eig.eigenvalues().array().isNaN().all());
+        }
+      }
+    }
+  }
+  // The fixed-size 1x1 subdiagonal has one entry that is not part of the input.
+  {
+    using Matrix1d = Matrix<double, 1, 1>;
+    Matrix1d d(3.0);
+    SelfAdjointEigenSolver<Matrix1d>::SubDiagonalType e;
+    e(0) = nan;
+    SelfAdjointEigenSolver<Matrix1d> eig;
+    eig.computeFromTridiagonal(d, e, ComputeEigenvectors);
+    VERIFY_IS_EQUAL(eig.info(), Success);
+    VERIFY_IS_EQUAL(eig.eigenvalues()(0), 3.0);
   }
 }
 
@@ -1831,6 +1879,25 @@ void selfadjoint_iterative_low_precision_coupling() {
 }
 #endif
 
+// A 1 x 1 matrix has no Householder coefficient: the constructors allocated one that nothing computed.
+void tridiagonalization_1x1() {
+  const MatrixXd A = MatrixXd::Constant(1, 1, 3.0);
+  MatrixXd B = A;
+  VERIFY_IS_EQUAL(Tridiagonalization<MatrixXd>(A).householderCoefficients().size(), 0);
+  VERIFY_IS_EQUAL(Tridiagonalization<MatrixXd>(B).householderCoefficients().size(), 0);
+  VERIFY_IS_EQUAL(Tridiagonalization<Ref<MatrixXd>>(B).householderCoefficients().size(), 0);
+  VERIFY_IS_EQUAL(Tridiagonalization<MatrixXcd>(A.cast<std::complex<double>>()).householderCoefficients().size(), 0);
+  Tridiagonalization<MatrixXd> tridiagonal(MatrixXd::Identity(4, 4));
+  VERIFY_IS_EQUAL(tridiagonal.householderCoefficients().size(), 3);
+  VERIFY_IS_EQUAL(tridiagonal.compute(A).householderCoefficients().size(), 0);
+  VERIFY_IS_EQUAL(MatrixXd(tridiagonal.matrixQ()), MatrixXd::Identity(1, 1));
+  VERIFY_IS_EQUAL(MatrixXd(tridiagonal.matrixT()), A);
+  // A fixed-size 1 x 1 matrix keeps the single entry of its coefficient type, which compute() must not resize.
+  Tridiagonalization<Matrix<double, 1, 1>> fixed;
+  VERIFY_IS_EQUAL(fixed.compute(A).householderCoefficients().size(), 1);
+  VERIFY_IS_EQUAL(fixed.diagonal()(0), 3.0);
+}
+
 EIGEN_DECLARE_TEST(eigensolver_selfadjoint) {
   CALL_SUBTEST_20(selfadjoint_iterative_scaling_rounding<>());
   CALL_SUBTEST_20((selfadjoint_overflowing_modulus<MatrixXcf>(6)));
@@ -1868,6 +1935,7 @@ EIGEN_DECLARE_TEST(eigensolver_selfadjoint) {
   CALL_SUBTEST_21((selfadjoint_iterative_low_precision_coupling<float>()));
   int s = 0;
   CALL_SUBTEST_4(generalizedselfadjointeigensolver_no_malloc<MatrixXd>());
+  CALL_SUBTEST_4(tridiagonalization_1x1());
   // An empty matrix took the maximum of no coefficients.
   CALL_SUBTEST_4({
     MatrixXd A(0, 0);
