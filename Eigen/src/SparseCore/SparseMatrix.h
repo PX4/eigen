@@ -926,6 +926,9 @@ class SparseMatrix : public SparseCompressedBase<SparseMatrix<Scalar_, Options_,
   template <typename Lhs, typename Rhs>
   inline SparseMatrix& operator=(const Product<Lhs, Rhs, AliasFreeProduct>& other);
 
+  template <typename Lhs, typename Rhs>
+  inline SparseMatrix& operator=(const SparseView<Product<Lhs, Rhs, AliasFreeProduct>>& other);
+
   template <typename OtherDerived>
   EIGEN_DONT_INLINE SparseMatrix& operator=(const SparseMatrixBase<OtherDerived>& other);
 
