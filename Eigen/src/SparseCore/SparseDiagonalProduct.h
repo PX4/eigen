@@ -270,7 +270,7 @@ struct sparse_diagonal_product_evaluator<SparseXprType, DiagCoeffType, SDP_AsCwi
     EIGEN_STRONG_INLINE Scalar value() const {
       return ProductOp()(m_sparseIter.value(), m_diagCoeffImpl->coeff(index()));
     }
-    inline StorageIndex index() const { return m_sparseIter.index(); }
+    inline Index index() const { return internal::convert_index<Index>(m_sparseIter.index()); }
     inline Index outer() const { return m_sparseIter.outer(); }
     inline Index col() const { return SparseXprType::IsRowMajor ? m_sparseIter.index() : m_sparseIter.outer(); }
     inline Index row() const { return SparseXprType::IsRowMajor ? m_sparseIter.outer() : m_sparseIter.index(); }
