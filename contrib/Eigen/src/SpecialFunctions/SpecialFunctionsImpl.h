@@ -105,6 +105,10 @@ struct lgamma_impl<long double> {
     !defined(__APPLE__)
     int dummy;
     return ::lgammal_r(x, &dummy);
+#elif defined(EIGEN_GPU_COMPILE_PHASE)
+    return static_cast<long double>(::lgamma(static_cast<double>(x)));
+#elif defined(EIGEN_SYCL_DEVICE_ONLY)
+    return static_cast<long double>(cl::sycl::lgamma(static_cast<double>(x)));
 #else
     return std::lgamma(x);
 #endif
