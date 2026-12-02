@@ -528,7 +528,7 @@ struct gemv_leading_constant : std::false_type {};
 template <typename Plain, typename Nested, typename Rhs, typename Scalar>
 struct gemv_leading_constant<
     CwiseBinaryOp<scalar_product_op<Scalar>, const CwiseNullaryOp<scalar_constant_op<Scalar>, Plain>, Nested>, Rhs,
-    Scalar> : std::is_same<typename Rhs::Scalar, Scalar> {
+    Scalar> : bool_constant<std::is_same<typename Rhs::Scalar, Scalar>::value && has_layout_of<Plain, Nested>::value> {
   using Inner = remove_all_t<Nested>;
 };
 
@@ -1459,17 +1459,26 @@ struct diagonal_product_segment_impl;
 
 template <>
 struct diagonal_product_segment_impl<OnTheLeft> {
+  // The segment as a column, which the segments of dst and coeffs are: the diagonal can be a row vector.
+  template <typename DiagonalType, std::enable_if_t<DiagonalType::ColsAtCompileTime == 1, int> = 0>
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE auto column(const DiagonalType& diagonal, Index begin, Index size) {
+    return diagonal.segment(begin, size);
+  }
+  template <typename DiagonalType, std::enable_if_t<DiagonalType::ColsAtCompileTime != 1, int> = 0>
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE auto column(const DiagonalType& diagonal, Index begin, Index size) {
+    return diagonal.segment(begin, size).transpose();
+  }
   template <typename DstSegment, typename Coeffs, typename DiagonalType, typename Alpha>
   static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void run(DstSegment& dst, const Coeffs& coeffs,
                                                         const DiagonalType& diagonal, Index begin, Index /*col*/,
                                                         const Alpha& alpha) {
-    dst += alpha * diagonal.segment(begin, dst.size()).cwiseProduct(coeffs);
+    dst += alpha * column(diagonal, begin, dst.size()).cwiseProduct(coeffs);
   }
   template <typename DstSegment, typename Coeffs, typename DiagonalType>
   static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void runOverwrite(DstSegment& dst, const Coeffs& coeffs,
                                                                  const DiagonalType& diagonal, Index begin,
                                                                  Index /*col*/) {
-    dst = diagonal.segment(begin, dst.size()).cwiseProduct(coeffs);
+    dst = column(diagonal, begin, dst.size()).cwiseProduct(coeffs);
   }
 };
 
@@ -1479,13 +1488,13 @@ struct diagonal_product_segment_impl<OnTheRight> {
   static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void run(DstSegment& dst, const Coeffs& coeffs,
                                                         const DiagonalType& diagonal, Index /*begin*/, Index col,
                                                         const Alpha& alpha) {
-    dst += alpha * (coeffs * diagonal.coeff(col));
+    dst += alpha * (coeffs * vector_evaluator<DiagonalType>(diagonal).coeff(col));
   }
   template <typename DstSegment, typename Coeffs, typename DiagonalType>
   static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void runOverwrite(DstSegment& dst, const Coeffs& coeffs,
                                                                  const DiagonalType& diagonal, Index /*begin*/,
                                                                  Index col) {
-    dst = coeffs * diagonal.coeff(col);
+    dst = coeffs * vector_evaluator<DiagonalType>(diagonal).coeff(col);
   }
 };
 
@@ -1530,9 +1539,9 @@ struct triangular_diagonal_product_impl {
   static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void addUnitCoeff(Dest& dst, const DiagonalType& diagonal, Index index,
                                                                  const Alpha& alpha) {
     EIGEN_IF_CONSTEXPR (ProductOrder == OnTheLeft) {
-      dst.coeffRef(index, index) += alpha * (diagonal.coeff(index) * MatrixScalar(1));
+      dst.coeffRef(index, index) += alpha * (vector_evaluator<DiagonalType>(diagonal).coeff(index) * MatrixScalar(1));
     } else {
-      dst.coeffRef(index, index) += alpha * (MatrixScalar(1) * diagonal.coeff(index));
+      dst.coeffRef(index, index) += alpha * (MatrixScalar(1) * vector_evaluator<DiagonalType>(diagonal).coeff(index));
     }
   }
 };
@@ -1946,7 +1955,7 @@ struct diagonal_product_evaluator_base : evaluator_base<Derived> {
                     int(evaluator<DiagonalType>::CoeffReadCost),
 
     MatrixFlags = evaluator<MatrixType>::Flags,
-    DiagFlags = evaluator<DiagonalType>::Flags,
+    DiagFlags = vector_evaluator<DiagonalType>::Flags,
 
     StorageOrder_ = (Derived::MaxRowsAtCompileTime == 1 && Derived::MaxColsAtCompileTime != 1)   ? RowMajor
                     : (Derived::MaxColsAtCompileTime == 1 && Derived::MaxRowsAtCompileTime != 1) ? ColMajor
@@ -1965,8 +1974,10 @@ struct diagonal_product_evaluator_base : evaluator_base<Derived> {
                     (ScalarAccessOnDiag_ || (bool(int(DiagFlags) & PacketAccessBit))),
     LinearAccessMask_ =
         (MatrixType::RowsAtCompileTime == 1 || MatrixType::ColsAtCompileTime == 1) ? LinearAccessBit : 0,
-    Flags = ((HereditaryBits | LinearAccessMask_) & static_cast<unsigned int>(MatrixFlags)) |
-            (Vectorizable_ ? PacketAccessBit : 0),
+    // The packets run along StorageOrder_, the order the product expression reports. It is not the order of the matrix
+    // when a diagonal of maximum size 1 makes the product a vector.
+    Flags = ((HereditaryBits | LinearAccessMask_) & ~RowMajorBit & static_cast<unsigned int>(MatrixFlags)) |
+            (int(StorageOrder_) == RowMajor ? RowMajorBit : 0) | (Vectorizable_ ? PacketAccessBit : 0),
     Alignment = evaluator<MatrixType>::Alignment,
 
     AsScalarProduct =
@@ -2004,35 +2015,63 @@ struct diagonal_product_evaluator_base : evaluator_base<Derived> {
       return m_matImpl.coeff(idx) * m_diagImpl.coeff(idx);
   }
 
+  // The matrix packets run along the product's order. Where that is not the order of the matrix (Vectorizable_ then
+  // requires linear access), the matrix is read by linear index: its two-index packet runs along its own order, and
+  // an expression that checks bounds, such as a cast, rejects it.
+  template <int LoadMode, typename PacketType>
+  EIGEN_STRONG_INLINE PacketType mat_packet(Index row, Index col, std::true_type) const {
+    return m_matImpl.template packet<LoadMode, PacketType>(row, col);
+  }
+
+  template <int LoadMode, typename PacketType>
+  EIGEN_STRONG_INLINE PacketType mat_packet(Index row, Index col, std::false_type) const {
+    return m_matImpl.template packet<LoadMode, PacketType>(int(StorageOrder_) == RowMajor ? col : row);
+  }
+
+  template <int LoadMode, typename PacketType>
+  EIGEN_STRONG_INLINE PacketType mat_packet_segment(Index row, Index col, Index begin, Index count,
+                                                    std::true_type) const {
+    return m_matImpl.template packetSegment<LoadMode, PacketType>(row, col, begin, count);
+  }
+
+  template <int LoadMode, typename PacketType>
+  EIGEN_STRONG_INLINE PacketType mat_packet_segment(Index row, Index col, Index begin, Index count,
+                                                    std::false_type) const {
+    return m_matImpl.template packetSegment<LoadMode, PacketType>(int(StorageOrder_) == RowMajor ? col : row, begin,
+                                                                  count);
+  }
+
   template <int LoadMode, typename PacketType>
   EIGEN_STRONG_INLINE PacketType packet_impl(Index row, Index col, Index id, std::true_type) const {
-    return internal::pmul(m_matImpl.template packet<LoadMode, PacketType>(row, col),
+    return internal::pmul(mat_packet<LoadMode, PacketType>(row, col, bool_constant<bool(SameStorageOrder_)>()),
                           internal::pset1<PacketType>(m_diagImpl.coeff(id)));
   }
 
   template <int LoadMode, typename PacketType>
   EIGEN_STRONG_INLINE PacketType packet_impl(Index row, Index col, Index id, std::false_type) const {
     enum { DiagonalPacketLoadMode = plain_enum_min(LoadMode, int(evaluator<DiagonalType>::Alignment)) };
-    return internal::pmul(m_matImpl.template packet<LoadMode, PacketType>(row, col),
+    return internal::pmul(mat_packet<LoadMode, PacketType>(row, col, bool_constant<bool(SameStorageOrder_)>()),
                           m_diagImpl.template packet<DiagonalPacketLoadMode, PacketType>(id));
   }
 
   template <int LoadMode, typename PacketType>
   EIGEN_STRONG_INLINE PacketType packet_segment_impl(Index row, Index col, Index id, Index begin, Index count,
                                                      std::true_type) const {
-    return internal::pmul(m_matImpl.template packetSegment<LoadMode, PacketType>(row, col, begin, count),
-                          internal::pset1<PacketType>(m_diagImpl.coeff(id)));
+    return internal::pmul(
+        mat_packet_segment<LoadMode, PacketType>(row, col, begin, count, bool_constant<bool(SameStorageOrder_)>()),
+        internal::pset1<PacketType>(m_diagImpl.coeff(id)));
   }
 
   template <int LoadMode, typename PacketType>
   EIGEN_STRONG_INLINE PacketType packet_segment_impl(Index row, Index col, Index id, Index begin, Index count,
                                                      std::false_type) const {
     enum { DiagonalPacketLoadMode = plain_enum_min(LoadMode, int(evaluator<DiagonalType>::Alignment)) };
-    return internal::pmul(m_matImpl.template packetSegment<LoadMode, PacketType>(row, col, begin, count),
-                          m_diagImpl.template packetSegment<DiagonalPacketLoadMode, PacketType>(id, begin, count));
+    return internal::pmul(
+        mat_packet_segment<LoadMode, PacketType>(row, col, begin, count, bool_constant<bool(SameStorageOrder_)>()),
+        m_diagImpl.template packetSegment<DiagonalPacketLoadMode, PacketType>(id, begin, count));
   }
 
-  evaluator<DiagonalType> m_diagImpl;
+  vector_evaluator<DiagonalType> m_diagImpl;
   evaluator<MatrixType> m_matImpl;
 };
 
@@ -2171,7 +2210,10 @@ struct triangular_diagonal_product_lazy_evaluator_base : evaluator_base<ProductX
   enum {
     CoeffReadCost = int(NumTraits<Scalar>::MulCost) + int(evaluator<MatrixType>::CoeffReadCost) +
                     int(evaluator<DiagonalType>::CoeffReadCost),
-    Flags = HereditaryBits & static_cast<unsigned int>(evaluator<MatrixType>::Flags),
+    // The storage order is the one the product expression reports. It is not the order of the matrix when a diagonal
+    // of maximum size 1 makes the product a vector.
+    Flags = (HereditaryBits & ~RowMajorBit & static_cast<unsigned int>(evaluator<MatrixType>::Flags)) |
+            (int(traits<ProductXpr>::Flags) & RowMajorBit),
     Alignment = 0
   };
 
@@ -2192,7 +2234,7 @@ struct triangular_diagonal_product_lazy_evaluator_base : evaluator_base<ProductX
   }
 
  protected:
-  evaluator<DiagonalType> m_diagImpl;
+  vector_evaluator<DiagonalType> m_diagImpl;
   evaluator<MatrixType> m_matImpl;
 };
 
@@ -2237,7 +2279,10 @@ struct selfadjoint_diagonal_product_lazy_evaluator_base : evaluator_base<Product
   enum {
     CoeffReadCost = int(NumTraits<Scalar>::MulCost) + int(evaluator<MatrixType>::CoeffReadCost) +
                     int(evaluator<DiagonalType>::CoeffReadCost),
-    Flags = HereditaryBits & static_cast<unsigned int>(evaluator<MatrixType>::Flags),
+    // The storage order is the one the product expression reports. It is not the order of the matrix when a diagonal
+    // of maximum size 1 makes the product a vector.
+    Flags = (HereditaryBits & ~RowMajorBit & static_cast<unsigned int>(evaluator<MatrixType>::Flags)) |
+            (int(traits<ProductXpr>::Flags) & RowMajorBit),
     Alignment = 0
   };
 
@@ -2254,7 +2299,7 @@ struct selfadjoint_diagonal_product_lazy_evaluator_base : evaluator_base<Product
   }
 
  protected:
-  evaluator<DiagonalType> m_diagImpl;
+  vector_evaluator<DiagonalType> m_diagImpl;
   evaluator<MatrixType> m_matImpl;
 };
 
