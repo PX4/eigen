@@ -21,14 +21,16 @@ namespace internal {
 // This FFT implementation was derived from kissfft http://sourceforge.net/projects/kissfft
 // Copyright 2003-2009 Mark Borgerding
 
-template <typename Scalar_>
+// Allocator is the allocator template of the plan's containers. Only the tests pass anything but std::allocator, to
+// make an allocation fail.
+template <typename Scalar_, template <typename> class Allocator = std::allocator>
 struct kiss_cpx_fft {
   using Scalar = Scalar_;
   using Complex = std::complex<Scalar>;
-  std::vector<Complex> m_twiddles;
-  std::vector<int> m_stageRadix;
-  std::vector<int> m_stageRemainder;
-  std::vector<Complex> m_scratchBuf;
+  std::vector<Complex, Allocator<Complex>> m_twiddles;
+  std::vector<int, Allocator<int>> m_stageRadix;
+  std::vector<int, Allocator<int>> m_stageRemainder;
+  std::vector<Complex, Allocator<Complex>> m_scratchBuf;
   bool m_inverse;
 
   static const Scalar m_pi4;  // constant pi / 4
@@ -285,12 +287,12 @@ struct kiss_cpx_fft {
   }
 };
 
-template <typename _Scalar>
-const typename kiss_cpx_fft<_Scalar>::Scalar kiss_cpx_fft<_Scalar>::m_pi4 =
-    numext::atan(kiss_cpx_fft<_Scalar>::Scalar(1));
+template <typename Scalar_, template <typename> class Allocator>
+const typename kiss_cpx_fft<Scalar_, Allocator>::Scalar kiss_cpx_fft<Scalar_, Allocator>::m_pi4 =
+    numext::atan(kiss_cpx_fft<Scalar_, Allocator>::Scalar(1));
 
-template <typename Scalar_>
-struct kissfft_impl {
+template <typename Scalar_, template <typename> class Allocator>
+struct kissfft_impl_base {
   using Scalar = Scalar_;
   using Complex = std::complex<Scalar>;
 
@@ -382,13 +384,14 @@ struct kissfft_impl {
   }
 
  protected:
-  using PlanData = kiss_cpx_fft<Scalar>;
-  using PlanMap = std::map<int, PlanData>;
+  using PlanData = kiss_cpx_fft<Scalar, Allocator>;
+  using PlanMap = std::map<int, PlanData, std::less<int>, Allocator<std::pair<const int, PlanData>>>;
+  using ComplexVector = std::vector<Complex, Allocator<Complex>>;
 
   PlanMap m_plans;
-  std::map<int, std::vector<Complex> > m_realTwiddles;
-  std::vector<Complex> m_tmpBuf1;
-  std::vector<Complex> m_tmpBuf2;
+  std::map<int, ComplexVector, std::less<int>, Allocator<std::pair<const int, ComplexVector>>> m_realTwiddles;
+  ComplexVector m_tmpBuf1;
+  ComplexVector m_tmpBuf2;
 
   inline int PlanKey(int nfft, bool isinverse) const { return (nfft << 1) | int(isinverse); }
 
@@ -396,8 +399,12 @@ struct kissfft_impl {
     // TODO: look for PlanKey(nfft, ! inverse) and conjugate the twiddles
     PlanData &pd = m_plans[PlanKey(nfft, inverse)];
     if (pd.m_twiddles.size() == 0) {
-      pd.make_twiddles(nfft, inverse);
-      pd.factorize(nfft);
+      // Cached only once complete: a throw half-way leaves the entry empty, not with twiddles but without
+      // the stages or the scratch buffer of bfly_generic.
+      PlanData plan;
+      plan.make_twiddles(nfft, inverse);
+      plan.factorize(nfft);
+      pd = std::move(plan);
     }
     return pd;
   }
@@ -416,7 +423,7 @@ struct kissfft_impl {
 
   inline Complex *real_twiddles(int ncfft2) {
     using std::acos;
-    std::vector<Complex> &twidref = m_realTwiddles[ncfft2];  // creates new if not there
+    ComplexVector &twidref = m_realTwiddles[ncfft2];  // creates new if not there
     if ((int)twidref.size() != ncfft2) {
       twidref.resize(ncfft2);
       int ncfft = ncfft2 << 1;
@@ -426,6 +433,9 @@ struct kissfft_impl {
     return &twidref[0];
   }
 };
+
+template <typename Scalar_>
+struct kissfft_impl : kissfft_impl_base<Scalar_, std::allocator> {};
 
 }  // end namespace internal
 
