@@ -898,6 +898,32 @@ void check_expression_indices() {
   }
 }
 
+template <typename SelectXpr>
+struct check_direct_select_evaluator {
+  static constexpr bool value = false;
+};
+
+template <typename Arg1, typename Arg2, typename Scalar, typename CmpLhsType, typename CmpRhsType,
+          internal::ComparisonName cmp>
+struct check_direct_select_evaluator<
+    CwiseTernaryOp<internal::scalar_boolean_select_op<Scalar, Scalar, bool>, Arg1, Arg2,
+                   CwiseBinaryOp<internal::scalar_cmp_op<Scalar, Scalar, cmp, false>, CmpLhsType, CmpRhsType>>> {
+  using SelectXpr =
+      CwiseTernaryOp<internal::scalar_boolean_select_op<Scalar, Scalar, bool>, Arg1, Arg2,
+                     CwiseBinaryOp<internal::scalar_cmp_op<Scalar, Scalar, cmp, false>, CmpLhsType, CmpRhsType>>;
+  using PacketXpr =
+      CwiseTernaryOp<internal::scalar_boolean_select_op<Scalar, Scalar, Scalar>, Arg1, Arg2,
+                     CwiseBinaryOp<internal::scalar_cmp_op<Scalar, Scalar, cmp, true>, CmpLhsType, CmpRhsType>>;
+  using Eval = internal::evaluator<SelectXpr>;
+  using PacketEval = internal::ternary_evaluator<PacketXpr>;
+  static constexpr bool value =
+      std::is_same<typename Eval::XprType, SelectXpr>::value &&
+      std::is_base_of<internal::evaluator_base<SelectXpr>, Eval>::value &&
+      !std::is_base_of<internal::ternary_evaluator<SelectXpr>, Eval>::value &&
+      !std::is_base_of<PacketEval, Eval>::value && int(Eval::Flags) == int(PacketEval::Flags) &&
+      int(Eval::Alignment) == int(PacketEval::Alignment) && int(Eval::CoeffReadCost) == int(PacketEval::CoeffReadCost);
+};
+
 // Regression test for bug #3092: IndexedView nested in a comparison-based select expression.
 void check_indexed_view_select() {
   ArrayXXd values(3, 4);
@@ -906,6 +932,36 @@ void check_indexed_view_select() {
   ArrayXi indices(5);
   indices << 0, 1, 2, 1, 0;
   ArrayXd condition = ArrayXd::Zero(5);
+
+  using IndirectSelectXpr = std::decay_t<decltype((condition > 0.0).select(0.0, values(indices, 1)))>;
+  using DenseSelectXpr = std::decay_t<decltype((condition > 0.0).select(condition, condition))>;
+  using ColValues = Array<double, Dynamic, Dynamic, ColMajor>;
+  using RowValues = Array<double, Dynamic, Dynamic, RowMajor>;
+  using MixedOrderSelectXpr =
+      std::decay_t<decltype((std::declval<const ColValues&>() < std::declval<const RowValues&>())
+                                .select(std::declval<const ColValues&>(), std::declval<const ColValues&>()))>;
+  STATIC_CHECK(check_direct_select_evaluator<IndirectSelectXpr>::value);
+  STATIC_CHECK(check_direct_select_evaluator<DenseSelectXpr>::value);
+  STATIC_CHECK(check_direct_select_evaluator<MixedOrderSelectXpr>::value);
+  STATIC_CHECK((int(internal::evaluator<IndirectSelectXpr>::Flags) & PacketAccessBit) == 0);
+  STATIC_CHECK((int(internal::evaluator<MixedOrderSelectXpr>::Flags) & (PacketAccessBit | LinearAccessBit)) == 0);
+  constexpr bool expect_dense_packet =
+      ((int(internal::evaluator<ArrayXd>::Flags) & PacketAccessBit) != 0) && internal::packet_traits<double>::HasCmp;
+  STATIC_CHECK(((int(internal::evaluator<DenseSelectXpr>::Flags) & PacketAccessBit) != 0) == expect_dense_packet);
+  using ColBlockSelectXpr = std::decay_t<decltype((std::declval<const ColValues&>().block(1, 1, 1, 1) <
+                                                   std::declval<const ColValues&>().block(2, 0, 1, 1))
+                                                      .select(std::declval<const ColValues&>().block(0, 1, 1, 1),
+                                                              std::declval<const ColValues&>().block(1, 2, 1, 1)))>;
+  using RowBlockSelectXpr = std::decay_t<decltype((std::declval<const RowValues&>().block(1, 1, 1, 1) <
+                                                   std::declval<const RowValues&>().block(2, 0, 1, 1))
+                                                      .select(std::declval<const RowValues&>().block(0, 1, 1, 1),
+                                                              std::declval<const RowValues&>().block(1, 2, 1, 1)))>;
+  STATIC_CHECK(check_direct_select_evaluator<ColBlockSelectXpr>::value);
+  STATIC_CHECK(check_direct_select_evaluator<RowBlockSelectXpr>::value);
+  STATIC_CHECK(((int(internal::evaluator<ColBlockSelectXpr>::Flags) & PacketAccessBit) != 0) == expect_dense_packet);
+  STATIC_CHECK((int(internal::evaluator<ColBlockSelectXpr>::Flags) & LinearAccessBit) == 0);
+  STATIC_CHECK(((int(internal::evaluator<RowBlockSelectXpr>::Flags) & PacketAccessBit) != 0) == expect_dense_packet);
+  STATIC_CHECK((int(internal::evaluator<RowBlockSelectXpr>::Flags) & LinearAccessBit) == 0);
 
   ArrayXd expected(5);
   expected << 3, 4, 5, 4, 3;
@@ -922,6 +978,77 @@ void check_indexed_view_select() {
   expected << 0, 1, 1, 1, 0;
   result = (values(indices, 0) > 0.0).select(1.0, condition);
   VERIFY_IS_APPROX(result, expected);
+
+  for (Index n : {Index(0), Index(1), Index(3), Index(7), Index(9)}) {
+    ArrayXd lhs = ArrayXd::LinSpaced(n, -2.0, 2.0);
+    ArrayXd rhs = ArrayXd::Zero(n);
+    ArrayXd a = ArrayXd::LinSpaced(n, 10.0, 20.0);
+    ArrayXd b = ArrayXd::LinSpaced(n, -10.0, -5.0);
+    ArrayXi idx = ArrayXi::LinSpaced(n, 0, n > 0 ? 2 : 0);
+    ArrayXd dense_res = (lhs < rhs).select(a, b);
+    ArrayXd nbv_res = (lhs < rhs).select(a.nestByValue(), b);
+    ArrayXd ind_res = (lhs < rhs).select(values(idx, 1), values(idx, 2));
+    for (Index i = 0; i < n; ++i) {
+      VERIFY_IS_EQUAL(dense_res(i), lhs(i) < rhs(i) ? a(i) : b(i));
+      VERIFY_IS_EQUAL(nbv_res(i), lhs(i) < rhs(i) ? a(i) : b(i));
+      VERIFY_IS_EQUAL(ind_res(i), lhs(i) < rhs(i) ? values(idx(i), 1) : values(idx(i), 2));
+    }
+  }
+
+  for (Index rows : {Index(0), Index(1), Index(3), Index(5), Index(7), Index(9)}) {
+    for (Index cols : {Index(0), Index(1), Index(3), Index(5), Index(7), Index(9)}) {
+      ColValues col_l = ColValues::Random(rows + 3, cols + 3);
+      ColValues col_r = ColValues::Random(rows + 3, cols + 3);
+      ColValues col_a = ColValues::Random(rows + 3, cols + 3);
+      ColValues col_b = ColValues::Random(rows + 3, cols + 3);
+      ColValues col_res = (col_l.block(1, 1, rows, cols) < col_r.block(2, 0, rows, cols))
+                              .select(col_a.block(0, 1, rows, cols), col_b.block(1, 2, rows, cols));
+      VERIFY_IS_EQUAL(col_res.rows(), rows);
+      VERIFY_IS_EQUAL(col_res.cols(), cols);
+      RowValues row_l = col_l;
+      RowValues row_r = col_r;
+      RowValues row_a = col_a;
+      RowValues row_b = col_b;
+      RowValues row_res = (row_l.block(1, 1, rows, cols) < row_r.block(2, 0, rows, cols))
+                              .select(row_a.block(0, 1, rows, cols), row_b.block(1, 2, rows, cols));
+      VERIFY_IS_EQUAL(row_res.rows(), rows);
+      VERIFY_IS_EQUAL(row_res.cols(), cols);
+      for (Index r = 0; r < rows; ++r) {
+        for (Index c = 0; c < cols; ++c) {
+          VERIFY_IS_EQUAL(col_res(r, c), col_l(r + 1, c + 1) < col_r(r + 2, c) ? col_a(r, c + 1) : col_b(r + 1, c + 2));
+          VERIFY_IS_EQUAL(row_res(r, c), row_l(r + 1, c + 1) < row_r(r + 2, c) ? row_a(r, c + 1) : row_b(r + 1, c + 2));
+        }
+      }
+    }
+  }
+
+  for (std::pair<Index, Index> shape :
+       {std::make_pair(Index(0), Index(3)), std::make_pair(Index(3), Index(0)), std::make_pair(Index(1), Index(1)),
+        std::make_pair(Index(3), Index(5)), std::make_pair(Index(7), Index(9))}) {
+    const Index rows = shape.first;
+    const Index cols = shape.second;
+    ColValues lhs = ColValues::Random(rows, cols);
+    RowValues row_rhs = RowValues::Random(rows, cols);
+    ColValues col_rhs = row_rhs;
+    ColValues a = ColValues::Random(rows, cols);
+    ColValues b = ColValues::Random(rows, cols);
+    ColValues mixed_res = (lhs < row_rhs).select(a, b);
+    RowValues mixed_row_res = (lhs < row_rhs).select(a, b);
+    ArrayXi rowIdx = ArrayXi::LinSpaced(rows, 0, rows > 0 ? 2 : 0);
+    ArrayXi colIdx = ArrayXi::LinSpaced(cols, 0, cols > 0 ? 3 : 0);
+    ColValues ind_branch_res = (lhs < col_rhs).select(values(rowIdx, colIdx), b);
+    ColValues ind_cmp_res = (values(rowIdx, colIdx) < col_rhs).select(a, b);
+    for (Index r = 0; r < rows; ++r) {
+      for (Index c = 0; c < cols; ++c) {
+        const double mixed_expected = lhs(r, c) < row_rhs(r, c) ? a(r, c) : b(r, c);
+        VERIFY_IS_EQUAL(mixed_res(r, c), mixed_expected);
+        VERIFY_IS_EQUAL(mixed_row_res(r, c), mixed_expected);
+        const double v = values(rowIdx(r), colIdx(c));
+        VERIFY_IS_EQUAL(ind_branch_res(r, c), lhs(r, c) < col_rhs(r, c) ? v : b(r, c));
+        VERIFY_IS_EQUAL(ind_cmp_res(r, c), v < col_rhs(r, c) ? a(r, c) : b(r, c));
+      }
+    }
+  }
 }
 
 // A single-column IndexedView is column major and a single-row one is row major
