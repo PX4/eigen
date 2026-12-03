@@ -833,10 +833,11 @@ the max error is 3 ULP and the mean is 0.050 ULP.
 
 \anchor CoeffwiseMathFunctionsAccuracy_note6
 <b>6. cbrt with a fused multiply-add:</b>
-On targets whose packet multiply-add is fused (FMA on x86, NEON on AArch64, SVE, ...), the last
-Halley step of cbrt evaluates its residual to working precision. With AVX2 and FMA the max error
-is still 1 ULP, but 97.9% of float results are exact, and so are all but about one in a million
-double results.
+On targets whose packet multiply-add is fused (FMA on x86, NEON on AArch64, SVE, ...), the generic
+packet cbrt uses a compensated residual in the last Halley step. The AVX2/FMA float path had a
+measured maximum error of 1 ULP and rounded correctly on 97.9% of the measured inputs. The four-lane AVX2/FMA
+binary64 specialization uses an inverse cube-root seed and a compensated reconstruction, with
+a round-to-nearest error bound of 0.50000000000001 ULP.
 
 \anchor CoeffwiseMathFunctionsAccuracy_note7
 <b>7. sqrt with AVX512:</b>
