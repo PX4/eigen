@@ -13,6 +13,9 @@
 #define EIGEN_RUNTIME_NO_MALLOC
 
 #include "main.h"
+#include "fp_control.h"
+
+#include <cfenv>
 
 // Coefficients of a Mode triangle that flag every read outside the stored triangle, including the diagonal of a
 // unit triangle.
@@ -529,6 +532,39 @@ void trsolve_panels_restoring_caches(int size, int cols, bool allCases) {
   internal::manage_caching_sizes(SetAction, &l1, &l2, &l3, &l3_per_cpu);
 }
 
+// The AVX-512 kernel solves a column-major right-hand side in a row-major scratch panel whose width is rounded up.
+// The padding is uninitialized and must not be solved for: here it would overflow when scaled by the inverse of the
+// diagonal. The check relies on the allocator handing the freed block of huge values back to the kernel, so with
+// another allocator it can pass without reaching the padding; it cannot fail spuriously. The block's size is that of
+// the kernel's panel, sizeBTemp in triSolve().
+template <typename Scalar>
+void trsolve_ignores_scratch_padding() {
+#if defined(FE_OVERFLOW) && defined(FE_INVALID)
+  using MatrixX = Matrix<Scalar, Dynamic, Dynamic>;
+  for (int rows : {6, 9, 17}) {
+    for (int cols : {5, 13, 29}) {
+      MatrixX tri = MatrixX::Random(rows, rows) / Scalar(512 * rows);
+      tri.diagonal().setConstant(Scalar(1) / Scalar(256));
+      const MatrixX rhs = MatrixX::Random(rows, cols);
+      MatrixX x = rhs;
+      {
+        const Index psize = internal::packet_traits<Scalar>::size;
+        const Index size = ((numext::mini<Index>(15 * psize, cols) + psize - 1) / psize + 4) * psize * 64;
+        Scalar* block = static_cast<Scalar*>(internal::handmade_aligned_malloc(sizeof(Scalar) * size, 64));
+        std::fill(block, block + size, NumTraits<Scalar>::highest());
+        internal::handmade_aligned_free(block);
+      }
+      const int raised = fp_exceptions_raised_by(FE_OVERFLOW | FE_INVALID,
+                                                 [&]() { tri.template triangularView<Upper>().solveInPlace(x); });
+      if (raised >= 0) VERIFY_IS_EQUAL(raised, 0);
+      VERIFY_IS_APPROX(tri.template triangularView<Upper>() * x, rhs);
+    }
+  }
+#else
+  std::cout << "SKIP: scratch padding check: FE_OVERFLOW or FE_INVALID is unavailable.\n";
+#endif
+}
+
 EIGEN_DECLARE_TEST(product_trsolve) {
   for (int i = 0; i < g_repeat; i++) {
     // matrices
@@ -568,4 +604,6 @@ EIGEN_DECLARE_TEST(product_trsolve) {
   CALL_SUBTEST_19(trsolve_panels_restoring_caches<std::complex<double> >(193, 1100, true));
   CALL_SUBTEST_20(trsolve_panels_restoring_caches<float>(391, 1100, false));
   CALL_SUBTEST_20(trsolve_panels_restoring_caches<double>(391, 1100, false));
+  CALL_SUBTEST_21(trsolve_ignores_scratch_padding<float>());
+  CALL_SUBTEST_21(trsolve_ignores_scratch_padding<double>());
 }
