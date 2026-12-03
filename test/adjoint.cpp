@@ -177,7 +177,7 @@ void adjoint(const MatrixType& m) {
 
 template <int>
 void adjoint_extra() {
-  MatrixXcf a(10, 10), b(10, 10);
+  MatrixXcf a = MatrixXcf::Random(10, 10), b = MatrixXcf::Random(10, 10);
   VERIFY_RAISES_ASSERT(a = a.transpose());
   VERIFY_RAISES_ASSERT(a = a.transpose() + b);
   VERIFY_RAISES_ASSERT(a = b + a.transpose());
@@ -187,34 +187,61 @@ void adjoint_extra() {
   VERIFY_RAISES_ASSERT(a = b + a.adjoint());
 
   // no assertion should be triggered for these cases:
+  MatrixXcf expected = a;
   a.transpose() = a.transpose();
+  VERIFY_IS_EQUAL(a, expected);
   a.transpose() += a.transpose();
+  expected = (expected + expected).eval();
+  VERIFY_IS_APPROX(a, expected);
   a.transpose() += a.transpose() + b;
+  expected = (expected + expected + b.transpose()).eval();
+  VERIFY_IS_APPROX(a, expected);
   a.transpose() = a.adjoint();
+  expected = expected.conjugate().eval();
+  VERIFY_IS_EQUAL(a, expected);
   a.transpose() += a.adjoint();
+  expected = (expected + expected.conjugate()).eval();
+  VERIFY_IS_APPROX(a, expected);
   a.transpose() += a.adjoint() + b;
+  expected = (expected + expected.conjugate() + b.transpose()).eval();
+  VERIFY_IS_APPROX(a, expected);
 
   // regression tests for check_for_aliasing
-  MatrixXd c(10, 10);
+  MatrixXd c = MatrixXd::Random(10, 10);
+  const MatrixXd c0 = c;
   c = 1.0 * MatrixXd::Ones(10, 10) + c;
+  VERIFY_IS_APPROX(c, c0 + MatrixXd::Ones(10, 10));
   c = MatrixXd::Ones(10, 10) * 1.0 + c;
+  VERIFY_IS_APPROX(c, c0 + 2.0 * MatrixXd::Ones(10, 10));
   c = c + MatrixXd::Ones(10, 10).cwiseProduct(MatrixXd::Zero(10, 10));
+  VERIFY_IS_APPROX(c, c0 + 2.0 * MatrixXd::Ones(10, 10));
   c = MatrixXd::Ones(10, 10) * MatrixXd::Zero(10, 10);
+  VERIFY_IS_EQUAL(c, MatrixXd::Zero(10, 10));
 
   // regression for bug 1646
+  c = c0;
+  MatrixXd c_sym = c0;
   for (int j = 0; j < 10; ++j) {
+    for (int i = 0; i < j; ++i) {
+      c_sym(i, j) = c0(j, i);
+    }
     c.col(j).head(j) = c.row(j).head(j);
   }
+  VERIFY_IS_EQUAL(c, c_sym);
 
   for (int j = 0; j < 10; ++j) {
     c.col(j) = c.row(j);
   }
+  VERIFY_IS_EQUAL(c, c_sym);
 
+  const std::complex<float> a00 = a(0, 0);
   a.conservativeResize(1, 1);
   a = a.transpose();
+  VERIFY_IS_EQUAL(a(0, 0), a00);
 
   a.conservativeResize(0, 0);
   a = a.transpose();
+  VERIFY_IS_EQUAL(a.size(), 0);
 }
 
 template <typename Scalar>
