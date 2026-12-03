@@ -4,24 +4,51 @@
 #include "main.h"
 #include <Eigen/SparseCore>
 #include <Eigen/SparseLU>
+#include <Eigen/SparseCholesky>
 
 #include <memory>
 
 #ifdef EIGEN_TEST_WRAP_MALLOC
-static int allocations_before_failure = -1;
+// The compiler treats malloc, realloc and free as built-ins that modify no object, so it may cache or drop accesses to
+// these counters across the calls unless they are volatile.
+static volatile int allocations_before_failure = -1;
+// Blocks obtained through the wrappers minus blocks freed through them; only its changes are meaningful.
+static volatile int live_allocations = 0;
 extern "C" void* real_malloc(std::size_t) asm("__real_malloc");
+extern "C" void* real_calloc(std::size_t, std::size_t) asm("__real_calloc");
 extern "C" void* real_realloc(void*, std::size_t) asm("__real_realloc");
+extern "C" void real_free(void*) asm("__real_free");
 extern "C" void* wrap_malloc(std::size_t) asm("__wrap_malloc");
+extern "C" void* wrap_calloc(std::size_t, std::size_t) asm("__wrap_calloc");
 extern "C" void* wrap_realloc(void*, std::size_t) asm("__wrap_realloc");
+extern "C" void wrap_free(void*) asm("__wrap_free");
 
 static bool fail_allocation() {
-  if (allocations_before_failure < 0) return false;
-  return allocations_before_failure-- == 0;
+  const int remaining = allocations_before_failure;
+  if (remaining < 0) return false;
+  allocations_before_failure = remaining - 1;
+  return remaining == 0;
 }
 
-extern "C" void* wrap_malloc(std::size_t size) { return fail_allocation() ? nullptr : real_malloc(size); }
+extern "C" void* wrap_malloc(std::size_t size) {
+  void* result = fail_allocation() ? nullptr : real_malloc(size);
+  if (result != nullptr) live_allocations = live_allocations + 1;
+  return result;
+}
+// Eigen never calls calloc, but GCC turns a malloc whose block is then zero-filled into one.
+extern "C" void* wrap_calloc(std::size_t count, std::size_t size) {
+  void* result = fail_allocation() ? nullptr : real_calloc(count, size);
+  if (result != nullptr) live_allocations = live_allocations + 1;
+  return result;
+}
 extern "C" void* wrap_realloc(void* ptr, std::size_t size) {
-  return fail_allocation() ? nullptr : real_realloc(ptr, size);
+  void* result = fail_allocation() ? nullptr : real_realloc(ptr, size);
+  if (ptr == nullptr && result != nullptr) live_allocations = live_allocations + 1;
+  return result;
+}
+extern "C" void wrap_free(void* ptr) {
+  if (ptr != nullptr) live_allocations = live_allocations - 1;
+  real_free(ptr);
 }
 #endif
 
@@ -366,6 +393,93 @@ void sparselu_allocation_failure() {
   }
   VERIFY(thrown > 0);
 }
+
+// Constructs a Destination from `source` with the first allocation failing, then the second, and so on until the
+// construction succeeds. No destructor runs for an object whose constructor throws, so a constructor that throws must
+// have freed every block it obtained. Returns the number of allocations of the successful construction.
+template <typename Destination, typename Source>
+int verify_failed_construction_frees(const Source& source) {
+  int successful_allocations = 0;
+  bool caught = true;
+  while (caught) {
+    const int live_before = live_allocations;
+    caught = false;
+    allocations_before_failure = successful_allocations;
+    try {
+      Destination destination(source);
+    } catch (const std::bad_alloc&) {
+      caught = true;
+    }
+    allocations_before_failure = -1;
+    const int live_after = live_allocations;
+    VERIFY_IS_EQUAL(live_after, live_before);
+    if (caught) ++successful_allocations;
+  }
+  // A leak needs an allocation that succeeds before the one that fails.
+  VERIFY(successful_allocations >= 2);
+  return successful_allocations;
+}
+
+void compressed_storage_constructor_allocation_failure() {
+  using Storage = internal::CompressedStorage<double, int>;
+  const Index size = 3;
+  const Storage source(size);
+  verify_failed_construction_frees<Storage>(size);
+  verify_failed_construction_frees<Storage>(source);
+}
+
+// A ReturnByValue expression, which SparseMatrix(const ReturnByValue&) evaluates into the matrix under construction.
+struct InPlaceIdentity;
+
+namespace Eigen {
+namespace internal {
+template <>
+struct traits<InPlaceIdentity> {
+  using ReturnType = MatrixXd;
+};
+}  // namespace internal
+}  // namespace Eigen
+
+struct InPlaceIdentity : ReturnByValue<InPlaceIdentity> {
+  explicit InPlaceIdentity(Index size) : m_size(size) {}
+  Index rows() const { return m_size; }
+  Index cols() const { return m_size; }
+  template <typename Dest>
+  void evalTo(Dest& dst) const {
+    dst.setIdentity();
+  }
+  Index m_size;
+};
+
+template <int Options>
+void sparse_matrix_constructor_allocation_failure() {
+  using SpMat = SparseMatrix<double, Options>;
+  const Index size = 8;
+  SpMat compressed(size, size);
+  compressed.setIdentity();
+  SpMat uncompressed = compressed;
+  uncompressed.reserve(VectorXi::Constant(size, 2));
+  VERIFY(!uncompressed.isCompressed());
+  const VectorXd diagonal = VectorXd::Ones(size);
+
+  // The outer index, the values and the inner indices: the constructor allocates no empty matrix first.
+  VERIFY_IS_EQUAL(verify_failed_construction_frees<SpMat>(compressed), 3);
+  verify_failed_construction_frees<SpMat>(uncompressed);
+  verify_failed_construction_frees<SpMat>(compressed.template selfadjointView<Lower>());
+  verify_failed_construction_frees<SpMat>(diagonal.asDiagonal());
+  verify_failed_construction_frees<SpMat>(InPlaceIdentity(size));
+}
+
+// SparseMatrix(const SparseMatrixBase&) evaluates a sparse solve into the matrix under construction.
+void sparse_matrix_from_solve_allocation_failure() {
+  using SpMat = SparseMatrix<double>;
+  const Index size = 8;
+  SpMat rhs(size, size);
+  rhs.setIdentity();
+  const SimplicialLLT<SpMat> llt(rhs);
+  VERIFY_IS_EQUAL(llt.info(), Success);
+  verify_failed_construction_frees<SpMat>(llt.solve(rhs));
+}
 #endif
 #endif
 
@@ -380,6 +494,10 @@ EIGEN_DECLARE_TEST(memory_reallocation) {
   CALL_SUBTEST(compressed_storage_allocation_failure<ReallocationScalar>());
   CALL_SUBTEST(compressed_storage_allocation_failure<double>());
   CALL_SUBTEST(sparselu_allocation_failure());
+  CALL_SUBTEST(compressed_storage_constructor_allocation_failure());
+  CALL_SUBTEST(sparse_matrix_constructor_allocation_failure<ColMajor>());
+  CALL_SUBTEST(sparse_matrix_constructor_allocation_failure<RowMajor>());
+  CALL_SUBTEST(sparse_matrix_from_solve_allocation_failure());
 #endif
   CALL_SUBTEST(sparse_reserve_failure());
   for (int successful_constructions : {0, 1}) {

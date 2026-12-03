@@ -329,6 +329,8 @@ class SparseVector : public SparseCompressedBase<SparseVector<Scalar_, Options_,
 
   template <typename OtherDerived>
   inline SparseVector& operator=(const SparseMatrixBase<OtherDerived>& other) {
+    // Not size() == 0: rows() * cols() of a sparse expression that is not a vector need not fit in Index.
+    eigen_assert((other.rows() <= 1 || other.cols() <= 1) && "The source expression must be a vector");
     SparseVector tmp(other.size());
     internal::sparse_vector_assign_selector<SparseVector, OtherDerived>::run(tmp, other.derived());
     this->swap(tmp);
@@ -449,10 +451,11 @@ struct sparse_vector_assign_selector<Dest, Src, SVA_Inner> {
 template <typename Dest, typename Src>
 struct sparse_vector_assign_selector<Dest, Src, SVA_Outer> {
   static void run(Dest& dst, const Src& src) {
-    eigen_internal_assert(src.outerSize() == src.size());
+    eigen_internal_assert(src.innerSize() <= 1 || src.outerSize() == 0);
     using SrcEvaluatorType = internal::evaluator<Src>;
     SrcEvaluatorType srcEval(src);
-    for (Index i = 0; i < src.size(); ++i) {
+    // Iterate over the inner vectors that exist: src.size() exceeds src.outerSize() if src is not a vector.
+    for (Index i = 0; i < src.outerSize(); ++i) {
       typename SrcEvaluatorType::InnerIterator it(srcEval, i);
       if (it) dst.insert(i) = it.value();
     }
