@@ -197,6 +197,140 @@ void selfadjoint_copy_fixed() {
   selfadjoint_copy<Lower>(m);
 }
 
+#if EIGEN_GNUC_STRICT_AT_LEAST(6, 0, 0)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wignored-attributes"
+#endif
+template <typename Scalar, int UpLo, int Order, typename Packet>
+void check_selfadjoint_l1norm_explicit_case(Index n) {
+  using MatrixType = Matrix<Scalar, Dynamic, Dynamic, Order>;
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  STATIC_CHECK((std::is_same<typename internal::selfadjoint_l1norm<MatrixType, UpLo, Packet>::L1NormImpl,
+                             internal::selfadjoint_l1norm_impl<Scalar, Packet>>::value));
+  MatrixType m = MatrixType::Random(n, n);
+  m.diagonal() = m.diagonal().real().template cast<Scalar>();
+  MatrixType full = m.template selfadjointView<UpLo>();
+  RealScalar ref = full.cwiseAbs().colwise().sum().maxCoeff();
+  VERIFY_IS_APPROX((internal::selfadjoint_l1norm<MatrixType, UpLo, Packet>(m).run()), ref);
+  VERIFY_IS_APPROX((internal::selfadjoint_l1_norm<UpLo, MatrixType, Packet>(m)), ref);
+}
+
+template <int UpLo, int Order, typename Packet>
+void check_selfadjoint_l1norm_explicit_lowprec_case(Index n) {
+  using MatrixType = Matrix<half, Dynamic, Dynamic, Order>;
+  STATIC_CHECK((std::is_same<typename internal::selfadjoint_l1norm<MatrixType, UpLo, Packet>::L1NormImpl,
+                             internal::selfadjoint_l1norm_impl<half, Packet>>::value));
+  MatrixType m = MatrixType::Random(n, n);
+  MatrixType full = m.template selfadjointView<UpLo>();
+  float ref = full.template cast<float>().cwiseAbs().colwise().sum().maxCoeff();
+  float tol = 2 * float(NumTraits<half>::epsilon()) * ref;
+  float v1 = float(internal::selfadjoint_l1norm<MatrixType, UpLo, Packet>(m).run());
+  float v2 = float(internal::selfadjoint_l1_norm<UpLo, MatrixType, Packet>(m));
+  VERIFY((numext::isfinite)(v1) && numext::abs(v1 - ref) <= tol);
+  VERIFY((numext::isfinite)(v2) && numext::abs(v2 - ref) <= tol);
+}
+
+template <typename Scalar, typename Packet>
+void check_selfadjoint_l1norm_explicit_matrix_modes() {
+  for (Index n : {Index(2), Index(20), Index(65)}) {
+    check_selfadjoint_l1norm_explicit_case<Scalar, Lower, ColMajor, Packet>(n);
+    check_selfadjoint_l1norm_explicit_case<Scalar, Lower, RowMajor, Packet>(n);
+    check_selfadjoint_l1norm_explicit_case<Scalar, Upper, ColMajor, Packet>(n);
+    check_selfadjoint_l1norm_explicit_case<Scalar, Upper, RowMajor, Packet>(n);
+  }
+}
+
+template <typename Real>
+void check_selfadjoint_l1norm_explicit_real() {
+  using DefaultPacket = internal::selfadjoint_l1norm_packet_t<Real>;
+  using HalfPacket = typename internal::unpacket_traits<DefaultPacket>::half;
+  STATIC_CHECK(
+      (std::is_same<typename internal::selfadjoint_l1norm_real_lanes<Real, HalfPacket>::Packet, HalfPacket>::value));
+  STATIC_CHECK((!internal::unpacket_traits<HalfPacket>::vectorizable ||
+                std::is_base_of<
+                    internal::selfadjoint_l1norm_packet_impl<internal::selfadjoint_l1norm_real_lanes<Real, HalfPacket>>,
+                    internal::selfadjoint_l1norm_impl<Real, HalfPacket>>::value));
+  check_selfadjoint_l1norm_explicit_matrix_modes<Real, Real>();
+  check_selfadjoint_l1norm_explicit_matrix_modes<Real, HalfPacket>();
+}
+
+template <typename Real, typename Packet,
+          bool Enabled = internal::unpacket_traits<Packet>::vectorizable &&
+                         internal::selfadjoint_l1norm_plain_real_view<Packet>::value>
+struct check_selfadjoint_l1norm_complex_lanes {
+  static constexpr bool value = true;
+};
+
+template <typename Real, typename Packet>
+struct check_selfadjoint_l1norm_complex_lanes<Real, Packet, true> {
+  static constexpr bool value =
+      std::is_same<typename internal::selfadjoint_l1norm_complex_lanes<Real, Packet>::Packet, Packet>::value &&
+      std::is_base_of<
+          internal::selfadjoint_l1norm_packet_impl<internal::selfadjoint_l1norm_complex_lanes<Real, Packet>>,
+          internal::selfadjoint_l1norm_impl<std::complex<Real>, Packet>>::value;
+};
+
+template <typename Real>
+void check_selfadjoint_l1norm_explicit_complex() {
+  using Complex = std::complex<Real>;
+  using DefaultPacket = internal::selfadjoint_l1norm_packet_t<Complex>;
+  using HalfPacket = typename internal::unpacket_traits<DefaultPacket>::half;
+  STATIC_CHECK((check_selfadjoint_l1norm_complex_lanes<Real, HalfPacket>::value));
+  check_selfadjoint_l1norm_explicit_matrix_modes<Complex, Complex>();
+  check_selfadjoint_l1norm_explicit_matrix_modes<Complex, HalfPacket>();
+}
+
+void selfadjoint_l1norm_packet_param_check() {
+  STATIC_CHECK((
+      !internal::packet_traits<float>::Vectorizable ||
+      !std::is_same<internal::selfadjoint_l1norm_impl<float>, internal::selfadjoint_l1norm_impl<float, float>>::value));
+  STATIC_CHECK(
+      (!internal::packet_traits<float>::Vectorizable ||
+       !std::is_same<internal::selfadjoint_l1norm_impl<half>, internal::selfadjoint_l1norm_impl<half, float>>::value));
+  STATIC_CHECK((!internal::packet_traits<float>::Vectorizable ||
+                !std::is_same<internal::selfadjoint_l1norm<MatrixXf, Lower>,
+                              internal::selfadjoint_l1norm<MatrixXf, Lower, float>>::value));
+  STATIC_CHECK((!internal::selfadjoint_l1norm_plain_real_view<
+                    typename internal::packet_traits<std::complex<double>>::type>::value ||
+                !std::is_same<internal::selfadjoint_l1norm_impl<std::complex<double>>,
+                              internal::selfadjoint_l1norm_impl<std::complex<double>, std::complex<double>>>::value));
+  STATIC_CHECK((!internal::selfadjoint_l1norm_plain_real_view<
+                    typename internal::packet_traits<std::complex<double>>::type>::value ||
+                !std::is_same<internal::selfadjoint_l1norm<MatrixXcd, Lower>,
+                              internal::selfadjoint_l1norm<MatrixXcd, Lower, std::complex<double>>>::value));
+
+  check_selfadjoint_l1norm_explicit_real<float>();
+  check_selfadjoint_l1norm_explicit_real<double>();
+  check_selfadjoint_l1norm_explicit_complex<float>();
+  check_selfadjoint_l1norm_explicit_complex<double>();
+
+  using HalfAccDefault = internal::selfadjoint_l1norm_packet_t<half>;
+  using HalfAccHalf = typename internal::unpacket_traits<HalfAccDefault>::half;
+  for (Index n : {Index(2), Index(20), Index(65)}) {
+    check_selfadjoint_l1norm_explicit_lowprec_case<Lower, ColMajor, float>(n);
+    check_selfadjoint_l1norm_explicit_lowprec_case<Upper, ColMajor, float>(n);
+    check_selfadjoint_l1norm_explicit_lowprec_case<Upper, RowMajor, float>(n);
+    check_selfadjoint_l1norm_explicit_lowprec_case<Lower, ColMajor, HalfAccHalf>(n);
+    check_selfadjoint_l1norm_explicit_lowprec_case<Upper, ColMajor, HalfAccHalf>(n);
+    check_selfadjoint_l1norm_explicit_lowprec_case<Upper, RowMajor, HalfAccHalf>(n);
+  }
+
+  using Complex = std::complex<double>;
+  MatrixXcd m = MatrixXcd::Random(5, 5);
+  Matrix<Complex, Dynamic, 1> sums = Matrix<Complex, Dynamic, 1>::Zero(5);
+  internal::selfadjoint_l1norm_impl<Complex, Complex> scalar_impl;
+  scalar_impl.accumulate(sums, m, 0, 1, 2, 5);
+  VERIFY(scalar_impl.inRange(5));
+  VERIFY_IS_APPROX(numext::real(sums(0)), m.col(0).segment(2, 3).cwiseAbs().sum());
+  VERIFY_IS_APPROX(numext::real(sums(1)), m.col(1).segment(2, 3).cwiseAbs().sum());
+  for (Index i = 2; i < 5; ++i) {
+    VERIFY_IS_APPROX(numext::real(sums(i)), scalar_impl.abs(m(i, 0)) + scalar_impl.abs(m(i, 1)));
+  }
+}
+#if EIGEN_GNUC_STRICT_AT_LEAST(6, 0, 0)
+#pragma GCC diagnostic pop
+#endif
+
 EIGEN_DECLARE_TEST(selfadjoint) {
   for (int i = 0; i < g_repeat; i++) {
     int s = internal::random<int>(1, EIGEN_TEST_MAX_SIZE);
@@ -229,4 +363,5 @@ EIGEN_DECLARE_TEST(selfadjoint) {
   CALL_SUBTEST_6(selfadjoint_l1norm_zero_sized<std::complex<float> >());
   CALL_SUBTEST_7(selfadjoint_l1norm_lowprec<half>());
   CALL_SUBTEST_7(selfadjoint_l1norm_lowprec<bfloat16>());
+  CALL_SUBTEST_4(selfadjoint_l1norm_packet_param_check());
 }
