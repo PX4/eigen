@@ -347,10 +347,11 @@
 #if EIGEN_COMP_NVHPC
 // NVC++ exposes AVX512-FP16 inconsistently: older releases define the feature without _Float16/__m512h,
 // and 24.11-26.3 lower compare/blend intrinsics to unresolved __builtin_ia32_*ph* references.
+#elif defined(__SYCL_DEVICE_ONLY__)
+// SYCL device passes keep integer Eigen::half storage (see EIGEN_HAS_BUILTIN_FLOAT16 below), so AVX512-FP16
+// packet intrinsics expecting native _Float16 storage must stay disabled.
 #elif defined(__AVX512VL__)
 #define EIGEN_VECTORIZE_AVX512FP16
-// Built-in _Float16.
-#define EIGEN_HAS_BUILTIN_FLOAT16 1
 #else
 #if EIGEN_COMP_GNUC
 #error Please add -mavx512vl to your compiler flags: compiling with -mavx512fp16 alone without AVX512-VL is not supported.
@@ -526,10 +527,6 @@ static_assert((EIGEN_ARM64_SVE_VL >= 128) && (EIGEN_ARM64_SVE_VL <= 2048) &&
 
 #elif EIGEN_ARCH_RISCV
 
-#if defined(__riscv_zfh)
-#define EIGEN_HAS_BUILTIN_FLOAT16
-#endif
-
 // We currently require RVV to be enabled explicitly via EIGEN_RISCV64_USE_RVV and
 // will not select the backend automatically
 #if (defined EIGEN_RISCV64_USE_RVV10)
@@ -630,6 +627,17 @@ static_assert((EIGEN_ARM64_SVE_VL >= 128) && (EIGEN_ARM64_SVE_VL <= 2048) &&
 // See also: https://bugs.llvm.org/show_bug.cgi?id=47955
 #if defined(EIGEN_HAS_ARM64_FP16_SCALAR_ARITHMETIC)
 #include <arm_fp16.h>
+#endif
+
+// Native _Float16 determines the storage member type and register-passing ABI of Eigen::half on host
+// (e.g. XMM vs. GPR under the x86-64 psABI). Keep it independent of EIGEN_DONT_VECTORIZE, EIGEN_GPUCC,
+// and EIGEN_VECTORIZE_GENERIC so all host translation units compiled for the same target share one ABI.
+#if !defined(EIGEN_GPU_COMPILE_PHASE) && !defined(__SYCL_DEVICE_ONLY__)
+#if defined(__AVX512FP16__) && defined(__AVX512VL__) && !EIGEN_COMP_NVHPC
+#define EIGEN_HAS_BUILTIN_FLOAT16 1
+#elif EIGEN_ARCH_RISCV && defined(__riscv_zfh)
+#define EIGEN_HAS_BUILTIN_FLOAT16 1
+#endif
 #endif
 
 // Enable FMA for ARM.
