@@ -2713,10 +2713,11 @@ EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE std::complex<T> complex_divide_smith_large(c
   const T b_scale = large_b ? T(0.25) : T(1);
   const T scaled_denominator = (b_real * b_scale) * rscale + (b_imag * b_scale) * iscale;
   const T unscale = (large_a ? T(4) : T(1)) * b_scale;
+  // <T> converts an expression-template operand (boost::multiprecision), from which T cannot be deduced.
   const T real_quotient =
-      complex_divide_scalar_quotient((a_real * a_scale) * rscale + (a_imag * a_scale) * iscale, scaled_denominator);
+      complex_divide_scalar_quotient<T>((a_real * a_scale) * rscale + (a_imag * a_scale) * iscale, scaled_denominator);
   const T imag_quotient =
-      complex_divide_scalar_quotient((a_imag * a_scale) * rscale - (a_real * a_scale) * iscale, scaled_denominator);
+      complex_divide_scalar_quotient<T>((a_imag * a_scale) * rscale - (a_real * a_scale) * iscale, scaled_denominator);
   return std::complex<T>(real_quotient * unscale, imag_quotient * unscale);
 }
 
