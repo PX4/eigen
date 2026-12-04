@@ -34,6 +34,13 @@
       when: never
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
 
+.rules:libeigen:smoketest:msvc-cross:
+  # The MSVC jobs cross-compiled on Linux run on every merge request, whatever
+  # the labels: the native Windows jobs build with MSVC 14.29, so no wider tier
+  # covers the newer toolset.
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+
 # Keeps a GPU-scoped schedule (EIGEN_CI_SCHEDULE_SCOPE=gpu, see .gitlab-ci.yml)
 # from running anything but the GPU jobs.  Every rule set that fires on
 # "schedule" except .rules:libeigen:gpu opens with it: the job-level lists in
