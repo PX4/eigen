@@ -120,6 +120,28 @@ struct default_max_digits10_impl<T, false, true>  // Integer
   EIGEN_DEVICE_FUNC constexpr static int run() { return 0; }
 };
 
+// Default infinity() and quiet_NaN(). A partial numeric_limits<T> specialization may omit them; the fallback is T(),
+// which is what the primary numeric_limits template returns.
+template <typename T, typename = void>
+struct default_infinity_impl {
+  EIGEN_DEVICE_FUNC constexpr static T run() { return T(); }
+};
+
+template <typename T>
+struct default_infinity_impl<T, void_t<decltype(std::numeric_limits<T>::infinity())>> {
+  EIGEN_DEVICE_FUNC constexpr static T run() { return std::numeric_limits<T>::infinity(); }
+};
+
+template <typename T, typename = void>
+struct default_quiet_nan_impl {
+  EIGEN_DEVICE_FUNC constexpr static T run() { return T(); }
+};
+
+template <typename T>
+struct default_quiet_nan_impl<T, void_t<decltype(std::numeric_limits<T>::quiet_NaN())>> {
+  EIGEN_DEVICE_FUNC constexpr static T run() { return std::numeric_limits<T>::quiet_NaN(); }
+};
+
 }  // end namespace internal
 
 namespace numext {
@@ -218,6 +240,7 @@ EIGEN_STRONG_INLINE EIGEN_DEVICE_FUNC Tgt bit_cast(const Src& src) {
  *     href="http://en.cppreference.com/w/cpp/types/numeric_limits/max_exponent">`std::numeric_limits<T>::max_exponent`</a>.
  * \li infinity() function returning a representation of positive infinity, if available.
  * \li quiet_NaN() function returning a non-signaling "not-a-number", if available.
+ *     Both default to the `std::numeric_limits<T>` member, and to `T()` where it is not declared.
  */
 // clang-format on
 template <typename T>
@@ -258,9 +281,9 @@ struct GenericNumTraits {
 
   EIGEN_DEVICE_FUNC constexpr static T lowest() { return (numext::numeric_limits<T>::lowest)(); }
 
-  EIGEN_DEVICE_FUNC constexpr static T infinity() { return numext::numeric_limits<T>::infinity(); }
+  EIGEN_DEVICE_FUNC constexpr static T infinity() { return internal::default_infinity_impl<T>::run(); }
 
-  EIGEN_DEVICE_FUNC constexpr static T quiet_NaN() { return numext::numeric_limits<T>::quiet_NaN(); }
+  EIGEN_DEVICE_FUNC constexpr static T quiet_NaN() { return internal::default_quiet_nan_impl<T>::run(); }
 };
 
 template <typename T>
