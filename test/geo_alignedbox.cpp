@@ -8,6 +8,8 @@
 // with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
 // SPDX-License-Identifier: MPL-2.0
 
+#define EIGEN_RUNTIME_NO_MALLOC
+
 #include "main.h"
 #include <Eigen/Geometry>
 
@@ -53,6 +55,56 @@ void alignedbox(const BoxType& box) {
   kill_extra_precision(p1);
 
   VERIFY(numext::equal_strict(b0.volume(), Scalar(0)));
+
+  const VectorType aliasMin = VectorType::Ones(dim);
+  const VectorType aliasMax = Scalar(2) * aliasMin;
+  BoxType aliasBox(aliasMin, aliasMax);
+  internal::set_is_malloc_allowed(false);
+  aliasBox.translate((aliasBox.min)());
+  internal::set_is_malloc_allowed(true);
+  VERIFY_IS_EQUAL((aliasBox.min)(), aliasMin + aliasMin);
+  VERIFY_IS_EQUAL((aliasBox.max)(), aliasMax + aliasMin);
+
+  aliasBox = BoxType(aliasMin, aliasMax);
+  const MatrixBase<VectorType>& baseMin = (aliasBox.min)();
+  aliasBox.translate(baseMin);
+  VERIFY_IS_EQUAL((aliasBox.min)(), aliasMin + aliasMin);
+  VERIFY_IS_EQUAL((aliasBox.max)(), aliasMax + aliasMin);
+
+  aliasBox = BoxType(aliasMin, aliasMax);
+  internal::set_is_malloc_allowed(false);
+  aliasBox.translate((aliasBox.max)());
+  internal::set_is_malloc_allowed(true);
+  VERIFY_IS_EQUAL((aliasBox.min)(), aliasMin + aliasMax);
+  VERIFY_IS_EQUAL((aliasBox.max)(), aliasMax + aliasMax);
+
+  aliasBox = BoxType(aliasMin, aliasMax);
+  internal::set_is_malloc_allowed(false);
+  aliasBox.translate(aliasMin);
+  internal::set_is_malloc_allowed(true);
+  VERIFY_IS_EQUAL((aliasBox.min)(), aliasMin + aliasMin);
+  VERIFY_IS_EQUAL((aliasBox.max)(), aliasMax + aliasMin);
+
+  const VectorType varyingMin = VectorType::LinSpaced(dim, Scalar(1), Scalar(dim));
+  const VectorType varyingMax = varyingMin + VectorType::Constant(dim, Scalar(2));
+  const VectorType reversedMin = varyingMin.reverse();
+  aliasBox = BoxType(varyingMin, varyingMax);
+  aliasBox.translate((aliasBox.min)().reverse());
+  VERIFY_IS_EQUAL((aliasBox.min)(), varyingMin + reversedMin);
+  VERIFY_IS_EQUAL((aliasBox.max)(), varyingMax + reversedMin);
+
+  const VectorType combined = varyingMin + varyingMax.reverse();
+  aliasBox = BoxType(varyingMin, varyingMax);
+  aliasBox.translate((aliasBox.min)() + (aliasBox.max)().reverse());
+  VERIFY_IS_EQUAL((aliasBox.min)(), varyingMin + combined);
+  VERIFY_IS_EQUAL((aliasBox.max)(), varyingMax + combined);
+
+  aliasBox = BoxType(varyingMin, varyingMax);
+  const BoxType translatedBox = aliasBox.translated((aliasBox.min)().reverse());
+  VERIFY_IS_EQUAL((translatedBox.min)(), varyingMin + reversedMin);
+  VERIFY_IS_EQUAL((translatedBox.max)(), varyingMax + reversedMin);
+  VERIFY_IS_EQUAL((aliasBox.min)(), varyingMin);
+  VERIFY_IS_EQUAL((aliasBox.max)(), varyingMax);
 
   b0.extend(p0);
   b0.extend(p1);
@@ -520,6 +572,12 @@ void alignedboxEmpty(const BoxType& box) {
     (partial.min)()[0] = Scalar(5);
     VERIFY(partial.isEmpty());
     const BoxType original = partial;
+    partial.translate((partial.min)());
+    VERIFY_IS_EQUAL((partial.min)(), (original.min)());
+    VERIFY_IS_EQUAL((partial.max)(), (original.max)());
+    partial.translate((partial.min)().reverse());
+    VERIFY_IS_EQUAL((partial.min)(), (original.min)());
+    VERIFY_IS_EQUAL((partial.max)(), (original.max)());
     partial.translate(VectorType::Constant(dim, Scalar(1)));
     VERIFY_IS_EQUAL((partial.min)(), (original.min)());
     VERIFY_IS_EQUAL((partial.max)(), (original.max)());

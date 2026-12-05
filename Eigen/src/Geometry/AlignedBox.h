@@ -283,12 +283,28 @@ class AlignedBox {
 
   /** Translate \c *this by the vector \a t and returns a reference to \c *this.
    * An empty box (any min > max) is left unchanged.
+   * \a t may reference either corner of this box.
+   * Inputs other than VectorType are evaluated into a temporary, which can allocate for dynamic sizes.
    */
+  EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE AlignedBox& translate(const VectorType& t) {
+    if (isEmpty()) return *this;
+    if (&t == &m_min) {
+      m_max += t;
+      m_min += t;
+    } else {
+      m_min += t;
+      m_max += t;
+    }
+    return *this;
+  }
+
+  /** \overload */
   template <typename Derived>
   EIGEN_DEVICE_FUNC inline AlignedBox& translate(const MatrixBase<Derived>& a_t) {
     // The corners of an empty box are the extreme values of Scalar, so shifting them would overflow.
     if (isEmpty()) return *this;
-    const typename internal::nested_eval<Derived, 2>::type t(a_t.derived());
+    using TranslationType = typename internal::plain_matrix_type<Derived>::type;
+    const TranslationType t(a_t.derived());
     m_min += t;
     m_max += t;
     return *this;
@@ -298,7 +314,7 @@ class AlignedBox {
   template <typename Derived>
   EIGEN_DEVICE_FUNC inline AlignedBox translated(const MatrixBase<Derived>& a_t) const {
     AlignedBox result(m_min, m_max);
-    result.translate(a_t);
+    result.translate(a_t.derived());
     return result;
   }
 
