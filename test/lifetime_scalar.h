@@ -71,8 +71,11 @@ struct alignas(Alignment) LifetimeScalar {
   }
 };
 
+// Redundant out-of-class definitions are required pre-C++17 but deprecated since.
+#if EIGEN_COMP_CXXVER < 17
 template <std::size_t Alignment>
 constexpr Index LifetimeScalar<Alignment>::kUnlimited;
+#endif
 template <std::size_t Alignment>
 Index LifetimeScalar<Alignment>::live = 0;
 template <std::size_t Alignment>

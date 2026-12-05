@@ -596,12 +596,15 @@ class MultifrontalLDLT : public SparseSolverBase<MultifrontalLDLT<MatrixType_, U
   bool m_hasZeroPivot = false;
 };
 
+// Redundant out-of-class definitions are required pre-C++17 but deprecated since.
+#if EIGEN_COMP_CXXVER < 17
 template <typename MatrixType_, int UpLo_, typename Ordering_>
 constexpr int MultifrontalLDLT<MatrixType_, UpLo_, Ordering_>::UpLo;
 template <typename MatrixType_, int UpLo_, typename Ordering_>
 constexpr int MultifrontalLDLT<MatrixType_, UpLo_, Ordering_>::ColsAtCompileTime;
 template <typename MatrixType_, int UpLo_, typename Ordering_>
 constexpr int MultifrontalLDLT<MatrixType_, UpLo_, Ordering_>::MaxColsAtCompileTime;
+#endif
 
 template <typename MatrixType_, int UpLo_, typename Ordering_>
 void MultifrontalLDLT<MatrixType_, UpLo_, Ordering_>::mergeRelaxedFronts(const std::vector<StorageIndex>& frontParent,

@@ -70,11 +70,13 @@ struct traits<Diagonal<MatrixType, DiagIndex> > : traits<MatrixType> {
                                                       : MatrixTypeOuterStride + MatrixTypeInnerStride;
 };
 
+// Redundant out-of-class definitions are required pre-C++17 but deprecated since.
+#if EIGEN_COMP_CXXVER < 17
 template <typename MatrixType, int DiagIndex>
 constexpr int traits<Diagonal<MatrixType, DiagIndex>>::MatrixTypeInnerStride;
-
 template <typename MatrixType, int DiagIndex>
 constexpr int traits<Diagonal<MatrixType, DiagIndex>>::InnerStrideAtCompileTime;
+#endif
 }  // namespace internal
 
 template <typename MatrixType, int DiagIndex_>
