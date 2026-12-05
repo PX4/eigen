@@ -786,13 +786,13 @@ void bunchkaufman_near_max_scale() {
 // on a problem of that size performs no heap allocation. n is chosen above the panel width so the
 // blocked path (the one that uses the workspace) runs. (Uses the default stack-allocation limit so the
 // trailing-update GEMM's small blocking buffers stay on the stack rather than the heap.)
-template <typename Scalar>
+template <typename Scalar, int UpLo>
 void bunchkaufman_no_malloc() {
   using MatrixType = Matrix<Scalar, Dynamic, Dynamic>;
   const Index n = internal::bunch_kaufman_blocksize<Scalar>() + 36;
   const MatrixType M = MatrixType::Random(n, n);
   const MatrixType A = M + M.adjoint();
-  BunchKaufman<MatrixType> bk(n);  // pre-allocates m_matrix, m_transpositions, m_subdiag, m_workspace
+  BunchKaufman<MatrixType, UpLo> bk(n);  // pre-allocates m_matrix, m_transpositions, m_subdiag, m_workspace
   internal::set_is_malloc_allowed(false);
   bk.compute(A);
   internal::set_is_malloc_allowed(true);
@@ -891,6 +891,8 @@ EIGEN_DECLARE_TEST(bunchkaufman) {
   CALL_SUBTEST_8(bunchkaufman_near_max_scale<MatrixXcf>());
 
   // No-malloc regression: the size constructor pre-allocates the panel workspace.
-  CALL_SUBTEST_8(bunchkaufman_no_malloc<double>());
-  CALL_SUBTEST_8(bunchkaufman_no_malloc<std::complex<double> >());
+  CALL_SUBTEST_8((bunchkaufman_no_malloc<double, Lower>()));
+  CALL_SUBTEST_8((bunchkaufman_no_malloc<std::complex<double>, Lower>()));
+  CALL_SUBTEST_8((bunchkaufman_no_malloc<double, Upper>()));
+  CALL_SUBTEST_8((bunchkaufman_no_malloc<std::complex<double>, Upper>()));
 }

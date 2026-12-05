@@ -51,6 +51,22 @@ static void BM_BunchKaufman(benchmark::State& state) {
 }
 BENCHMARK(BM_BunchKaufman)->RangeMultiplier(2)->Range(8, 2048);
 
+// The upper triangle is factorized through a transpose, so the kernel sees a row-major matrix.
+static void BM_BunchKaufman_Upper(benchmark::State& state) {
+  const int n = state.range(0);
+  MatrixType A = make_indefinite(n);
+  const int r = internal::random<int>(0, n - 1);
+  Scalar acc = 0;
+  for (auto _ : state) {
+    BunchKaufman<MatrixType, Upper> bk(A);
+    acc += bk.matrixLDLT().coeff(r, r);
+    benchmark::DoNotOptimize(acc);
+  }
+  state.counters["GFLOPS"] = benchmark::Counter(
+      symmetric_factorization_cost(n), benchmark::Counter::kIsIterationInvariantRate, benchmark::Counter::kIs1000);
+}
+BENCHMARK(BM_BunchKaufman_Upper)->RangeMultiplier(2)->Range(8, 2048);
+
 static void BM_BunchKaufman_Solve(benchmark::State& state) {
   const int n = state.range(0);
   MatrixType A = make_indefinite(n);

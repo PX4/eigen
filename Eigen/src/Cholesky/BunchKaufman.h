@@ -526,6 +526,21 @@ struct bunch_kaufman<Lower> {
     const Index n = mat.rows();
     const RealScalar alpha = bunch_kaufman_alpha<RealScalar>();
     Index info = 0;
+    // A row-major `mat` (the transpose that bunch_kaufman<Upper> passes) stores a column with a stride. The 2x2
+    // update then works by rows, from contiguous copies of the two conjugated factor columns. Below 16 rows the
+    // copies cost more than the strided column updates do. The copies go on the stack; where they do not fit there,
+    // the update stays by columns, so that this kernel never allocates on the heap.
+    constexpr bool is_row_major = MatrixType::IsRowMajor && bool(has_direct_access<MatrixType>::value) &&
+                                  int(MatrixType::InnerStrideAtCompileTime) == 1;
+    constexpr Index kMinRowsByRows = 16;
+#if defined(EIGEN_ALLOCA) && !defined(EIGEN_NO_ALLOCA)
+    constexpr std::size_t kStackScalars = std::size_t(EIGEN_STACK_ALLOCATION_LIMIT) / sizeof(Scalar);
+#else
+    constexpr std::size_t kStackScalars = 0;
+#endif
+    const Index max_rs = n - k0 - 2;  // the most rows a 2x2 pivot updates
+    const bool use_rows = is_row_major && max_rs >= kMinRowsByRows && std::size_t(2 * max_rs) <= kStackScalars;
+    ei_declare_aligned_stack_constructed_variable_if(use_rows, Scalar, scratch, use_rows ? 2 * max_rs : 0, nullptr);
 
     Index k = k0;
     while (k < n) {
@@ -636,19 +651,55 @@ struct bunch_kaufman<Lower> {
           const RealScalar t = RealScalar(1) / denom;
           auto c0 = mat.col(k).tail(rs);
           auto c1 = mat.col(k + 1).tail(rs);
-          for (Index j = 0; j < rs; ++j) {
-            const Scalar u0 = c0.coeff(j);
-            const Scalar u1 = c1.coeff(j);
-            const Scalar l0 = t * numext::divide(ak * u0 - u1, cjd);
-            const Scalar l1 = t * numext::divide(akm1 * u1 - u0, d21);
-            const Index len = rs - j;
-            mat.col(k + 2 + j).tail(len) -= numext::conj(l0) * c0.tail(len) + numext::conj(l1) * c1.tail(len);
-            c0.coeffRef(j) = l0;
-            c1.coeffRef(j) = l1;
-            // Keep the updated diagonal exactly real (the correction is Hermitian; roundoff would
-            // otherwise leave a tiny imaginary part).
-            EIGEN_IF_CONSTEXPR (NumTraits<Scalar>::IsComplex) {
-              mat.coeffRef(k + 2 + j, k + 2 + j) = Scalar(numext::real(mat.coeff(k + 2 + j, k + 2 + j)));
+          if (use_rows && rs >= kMinRowsByRows) {
+            // The same update by rows, which are contiguous here: with cl = conj(l),
+            //   A22(i, 0:i) -= u0_i*cl0(0:i)^T + u1_i*cl1(0:i)^T.
+            using Packet = typename packet_traits<Scalar>::type;
+            constexpr Index PacketSize = unpacket_traits<Packet>::size;
+            Scalar* cl0 = scratch;
+            Scalar* cl1 = scratch + rs;
+            for (Index i = 0; i < rs; ++i) {
+              const Scalar u0 = c0.coeff(i);
+              const Scalar u1 = c1.coeff(i);
+              const Scalar l0 = t * numext::divide(ak * u0 - u1, cjd);
+              const Scalar l1 = t * numext::divide(akm1 * u1 - u0, d21);
+              c0.coeffRef(i) = l0;
+              c1.coeffRef(i) = l1;
+              cl0[i] = numext::conj(l0);
+              cl1[i] = numext::conj(l1);
+              Scalar* row = &mat.coeffRef(k + 2 + i, k + 2);
+              const Index len = i + 1;
+              Index j = 0;
+              EIGEN_IF_CONSTEXPR (packet_traits<Scalar>::Vectorizable) {
+                const Packet p0 = pset1<Packet>(u0), p1 = pset1<Packet>(u1);
+                const Index vectorized_end = len - len % PacketSize;
+                for (; j < vectorized_end; j += PacketSize) {
+                  Packet r = ploadu<Packet>(row + j);
+                  r = pnmadd(p0, ploadu<Packet>(cl0 + j), r);
+                  r = pnmadd(p1, ploadu<Packet>(cl1 + j), r);
+                  pstoreu(row + j, r);
+                }
+              }
+              for (; j < len; ++j) row[j] -= u0 * cl0[j] + u1 * cl1[j];
+              EIGEN_IF_CONSTEXPR (NumTraits<Scalar>::IsComplex) {
+                row[i] = Scalar(numext::real(row[i]));
+              }
+            }
+          } else {
+            for (Index j = 0; j < rs; ++j) {
+              const Scalar u0 = c0.coeff(j);
+              const Scalar u1 = c1.coeff(j);
+              const Scalar l0 = t * numext::divide(ak * u0 - u1, cjd);
+              const Scalar l1 = t * numext::divide(akm1 * u1 - u0, d21);
+              const Index len = rs - j;
+              mat.col(k + 2 + j).tail(len) -= numext::conj(l0) * c0.tail(len) + numext::conj(l1) * c1.tail(len);
+              c0.coeffRef(j) = l0;
+              c1.coeffRef(j) = l1;
+              // Keep the updated diagonal exactly real (the correction is Hermitian; roundoff would
+              // otherwise leave a tiny imaginary part).
+              EIGEN_IF_CONSTEXPR (NumTraits<Scalar>::IsComplex) {
+                mat.coeffRef(k + 2 + j, k + 2 + j) = Scalar(numext::real(mat.coeff(k + 2 + j, k + 2 + j)));
+              }
             }
           }
         }

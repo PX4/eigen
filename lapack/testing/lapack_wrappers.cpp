@@ -11,6 +11,9 @@
 // ||dA|| <= c n eps ||A|| (Higham, Accuracy and Stability of Numerical Algorithms, 2nd ed., Thms 10.3, 19.4); the
 // factor c at each site is set from the measured errors of the four scalar types and carries a margin of at least 4.
 
+#include <atomic>
+#include <thread>
+
 #include "main.h"
 #include "../lapack.h"
 
@@ -480,6 +483,84 @@ void test_bunch_kaufman() {
         check_bktrs(uplo, A0, A, ipiv);
       }
     }
+  }
+}
+
+// With LDA > N the factorization works on the leading N rows and leaves the rest of the array alone. The sizes
+// straddle the 8 x 8 tiles in which UPLO = 'U' reflects the upper triangle. A zero diagonal makes the first pivot
+// 2 x 2, which at N = 23 and 40 has the 16 rows below it that the update by rows needs.
+template <typename Scalar>
+void test_bunch_kaufman_padded_lda() {
+  for (char uplo : {'L', 'U'}) {
+    for (Int n : {1, 7, 8, 9, 16, 23, 40, 70}) {
+      for (bool zero_diagonal : {false, true}) {
+        if (zero_diagonal && n == 1) continue;  // singular
+        Mat<Scalar> A0 = random_hermitian<Scalar>(n);
+        if (zero_diagonal) A0.diagonal().setZero();
+        Mat<Scalar> A = A0;
+        poison_opposite(A, uplo);
+        const Int pad = 3;
+        Int size = n, lda = n + pad, lwork = n, info = -99;
+        Mat<Scalar> padded = Mat<Scalar>::Constant(lda, n, make_nan<Scalar>());
+        padded.topRows(n) = A;
+        const Mat<Scalar> before = padded;
+        std::vector<Int> ipiv(n, 0);
+        std::vector<Scalar> work(lwork);
+        Lapack<Scalar>::bktrf(&uplo, &size, rp(padded.data()), &lda, ipiv.data(), rp(work.data()), &lwork, &info);
+        VERIFY_IS_EQUAL(info, 0);
+        check_ipiv(uplo, ipiv);
+        VERIFY(same_bits(Mat<Scalar>(padded.bottomRows(pad)), Mat<Scalar>(before.bottomRows(pad))));
+        const Mat<Scalar> F = padded.topRows(n);
+        VERIFY(opposite_untouched(F, A, uplo));
+        check_bk_factor(uplo, A0, F, ipiv);
+        check_bktrs(uplo, A0, F, ipiv);
+      }
+    }
+  }
+}
+
+// Two Hermitian matrices in one (N + 1) x N array, one in the upper triangle of its leading N rows and one in the
+// lower triangle of its trailing N rows, factored at the same time. Neither call may move the other's entries, not
+// even to put them back before it returns (#3410). Both runs use the same array, because the rounding of a kernel
+// can depend on the alignment of its operands.
+template <typename Scalar>
+void test_bunch_kaufman_shared_array() {
+  const Int n = 300;
+  Mat<Scalar> shared(n + 1, n);
+  shared.topRows(n).template triangularView<Upper>() = random_hermitian<Scalar>(n);
+  shared.bottomRows(n).template triangularView<Lower>() = random_hermitian<Scalar>(n);
+  const Mat<Scalar> input = shared;
+  const auto factor = [&shared, n](char uplo, std::vector<Int>& ipiv, Int& info) {
+    Int size = n, lda = n + 1, lwork = n;
+    std::vector<Scalar> work(lwork);
+    Scalar* a = shared.data() + (uplo == 'U' ? 0 : 1);
+    Lapack<Scalar>::bktrf(&uplo, &size, rp(a), &lda, ipiv.data(), rp(work.data()), &lwork, &info);
+  };
+
+  std::vector<Int> expected_ipiv_upper(n, 0), expected_ipiv_lower(n, 0);
+  Int expected_info_upper = -99, expected_info_lower = -99;
+  factor('U', expected_ipiv_upper, expected_info_upper);
+  factor('L', expected_ipiv_lower, expected_info_lower);
+  VERIFY_IS_EQUAL(expected_info_upper, 0);
+  VERIFY_IS_EQUAL(expected_info_lower, 0);
+  const Mat<Scalar> expected = shared;
+
+  for (int round = 0; round < 8; ++round) {
+    shared = input;
+    std::vector<Int> ipiv_upper(n, 0), ipiv_lower(n, 0);
+    Int info_upper = -99, info_lower = -99;
+    std::atomic<bool> started(false);
+    std::thread lower([&] {
+      started.store(true);
+      factor('L', ipiv_lower, info_lower);
+    });
+    while (!started.load()) std::this_thread::yield();
+    factor('U', ipiv_upper, info_upper);
+    lower.join();
+    VERIFY_IS_EQUAL(info_upper, 0);
+    VERIFY_IS_EQUAL(info_lower, 0);
+    VERIFY(ipiv_upper == expected_ipiv_upper && ipiv_lower == expected_ipiv_lower);
+    VERIFY(same_bits(shared, expected));
   }
 }
 
@@ -1269,6 +1350,8 @@ EIGEN_DECLARE_TEST(lapack_wrappers) {
   for (Int i = 0; i < g_repeat; ++i) {
     LW_FOR_ALL_SCALARS(test_pstrf);
     LW_FOR_ALL_SCALARS(test_bunch_kaufman);
+    LW_FOR_ALL_SCALARS(test_bunch_kaufman_padded_lda);
+    LW_FOR_ALL_SCALARS(test_bunch_kaufman_shared_array);
     LW_FOR_ALL_SCALARS(test_hetrf_ignores_imaginary_diagonal);
     LW_FOR_ALL_SCALARS(test_bunch_kaufman_reference_pivots);
     LW_FOR_ALL_SCALARS(test_bunch_kaufman_scaled_2x2);

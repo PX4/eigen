@@ -143,10 +143,11 @@ endforeach()
 
 # Checks of Eigen's routines that need no Fortran compiler.
 if(EIGEN_BUILD_TESTING)
+  find_package(Threads REQUIRED)
   function(eigen_add_lapack_cxx_test name source library)
     add_executable(${name} testing/${source}.cpp)
     target_include_directories(${name} PRIVATE "${Eigen_SOURCE_DIR}/test")
-    target_link_libraries(${name} ${library})
+    target_link_libraries(${name} ${library} Threads::Threads)
     if(MSVC)
       # lapack_wrappers.cpp can exceed the COFF section limit (C1128).
       target_compile_options(${name} PRIVATE "-bigobj")

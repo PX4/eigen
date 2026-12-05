@@ -163,13 +163,30 @@ void bunch_kaufman_factor(const char *name, const char *uplo, EIGEN_BLAS_INT *n,
     Eigen::internal::bunch_kaufman<Eigen::Lower>::blocked(A, transpositions, subdiag, workspace);
     *info = bunch_kaufman_to_lapack(A, transpositions, subdiag, ipiv);
   } else {
-    // J A J in place: the upper triangle becomes the lower one that the kernel factors, and the strictly lower
-    // triangle, which the kernel does not touch, returns to its place when the reversal is undone. The last of equal
-    // pivot candidates in the reversed order is xSYTRF's first in the original order.
-    A.reverseInPlace();
-    Eigen::internal::bunch_kaufman<Eigen::Lower>::blocked</*LastOnTies=*/true>(A, transpositions, subdiag, workspace);
-    const EIGEN_BLAS_INT reversed_info = bunch_kaufman_to_lapack(A, transpositions, subdiag, ipiv);
-    A.reverseInPlace();
+    // Reflect the upper triangle across the anti-diagonal. Its transpose then exposes J A J
+    // to the lower kernel, with positive strides and without accessing the unused triangle.
+    // The reflection runs in 8 x 8 tiles: one side of each swap walks along a row, and the 8 cache lines a tile
+    // touches there fit one L1 cache set even when the leading dimension is a multiple of the page size.
+    const auto reflect_upper = [&] {
+      const Eigen::Index size = A.rows(), ld = A.outerStride(), tile = 8;
+      Scalar *a = A.data();
+      for (Eigen::Index j0 = 0; j0 < size; j0 += tile)
+        for (Eigen::Index i0 = 0; i0 <= j0 + tile - 1 && i0 < size - 1 - j0; i0 += tile) {
+          const Eigen::Index j1 = std::min(j0 + tile, size);
+          for (Eigen::Index j = j0; j < j1; ++j) {
+            const Eigen::Index i1 = std::min(std::min(i0 + tile, j + 1), size - 1 - j);
+            Scalar *src = a + j * ld;                            // A(i, j)
+            Scalar *dst = a + (size - 1) * ld + (size - 1 - j);  // A(size-1-j, size-1-i) is dst[-i * ld]
+            for (Eigen::Index i = i0; i < i1; ++i) std::swap(src[i], dst[-i * ld]);
+          }
+        }
+    };
+    reflect_upper();
+    auto reversed = A.transpose();
+    Eigen::internal::bunch_kaufman<Eigen::Lower>::blocked</*LastOnTies=*/true>(reversed, transpositions, subdiag,
+                                                                               workspace);
+    const EIGEN_BLAS_INT reversed_info = bunch_kaufman_to_lapack(reversed, transpositions, subdiag, ipiv);
+    reflect_upper();
     std::reverse(ipiv, ipiv + *n);
     for (EIGEN_BLAS_INT i = 0; i < *n; ++i) ipiv[i] = reversed_pivot(ipiv[i], *n);
     *info = reversed_info == 0 ? 0 : *n + 1 - reversed_info;
