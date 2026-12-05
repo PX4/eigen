@@ -1434,6 +1434,87 @@ void packetmath_cbrt_accuracy() {
   }
 }
 
+// pcbrt passes zero, infinite and NaN lanes through and scales subnormal lanes on a branch that the whole packet
+// takes. Each lane of a packet that mixes such lanes with regular ones, or with each other, must get its own cube
+// root. Every finite input is m^3 * 2^(3k), whose root m * 2^k is exact.
+template <typename Scalar, typename Packet, std::enable_if_t<!bool(internal::packet_traits<Scalar>::HasCbrt), int> = 0>
+void packetmath_cbrt_mixed_lanes() {}
+
+template <typename Scalar, typename Packet, std::enable_if_t<bool(internal::packet_traits<Scalar>::HasCbrt), int> = 0>
+void packetmath_cbrt_mixed_lanes() {
+  using Case = std::pair<Scalar, Scalar>;  // an input and its cube root
+  const test::packet_helper<true, Packet> h;
+  const int PacketSize = internal::unpacket_traits<Packet>::size;
+  EIGEN_ALIGN_TO_BOUNDARY(internal::unpacket_traits<Packet>::alignment) Scalar data1[PacketSize];
+  EIGEN_ALIGN_TO_BOUNDARY(internal::unpacket_traits<Packet>::alignment) Scalar data2[PacketSize];
+  EIGEN_ALIGN_TO_BOUNDARY(internal::unpacket_traits<Packet>::alignment) Scalar ref[PacketSize];
+  const auto cube = [](int m, int k) {
+    return Case(std::ldexp(Scalar(m) * Scalar(m) * Scalar(m), 3 * k), std::ldexp(Scalar(m), k));
+  };
+
+  std::vector<Case> regular;
+  for (int i = 0; i < PacketSize; ++i) {
+    const Case c = cube(3 + 2 * (i % 32), i % 5 - 2);
+    regular.push_back((i % 2 == 0) ? c : Case(-c.first, -c.second));
+  }
+
+  std::vector<Case> special{Case(Scalar(0), Scalar(0))};
+#if !EIGEN_ARCH_ARM  // 32-bit ARM flushes subnormals.
+  if (std::numeric_limits<Scalar>::has_denorm == std::denorm_present) {
+    // The smallest subnormal 2^(3k), and the largest subnormal m^3 * 2^(3k) for that k, which fills the significand.
+    constexpr int kDigits = std::numeric_limits<Scalar>::digits;
+    constexpr int kMinExponent = std::numeric_limits<Scalar>::min_exponent;
+    constexpr int kMinK = -((kDigits - kMinExponent) / 3);
+    const Scalar limit = std::ldexp(Scalar(1), kMinExponent - 1 - 3 * kMinK);
+    int m = 1;
+    while (Scalar(m + 2) * Scalar(m + 2) * Scalar(m + 2) < limit) m += 2;
+    special.push_back(cube(1, kMinK));
+    special.push_back(cube(m, kMinK));
+  }
+#endif
+  special.emplace_back(std::numeric_limits<Scalar>::infinity(), std::numeric_limits<Scalar>::infinity());
+  special.emplace_back(std::numeric_limits<Scalar>::quiet_NaN(), std::numeric_limits<Scalar>::quiet_NaN());
+  for (size_t i = 0, count = special.size(); i < count; ++i) {
+    special.emplace_back(-special[i].first, -special[i].second);
+  }
+
+  const auto check = [&]() {
+    h.store(data2, internal::pcbrt(h.load(data1)));
+    for (int i = 0; i < PacketSize; ++i) {
+      if ((numext::isnan)(ref[i])) {
+        VERIFY((numext::isnan)(data2[i]));
+      } else if ((numext::isinf)(ref[i]) || ref[i] == Scalar(0)) {
+        VERIFY(data2[i] == ref[i]);
+        VERIFY(((numext::signbit)(data2[i]) == Scalar(0)) == ((numext::signbit)(ref[i]) == Scalar(0)));
+      } else {
+        // The budget of packetmath_cbrt_accuracy.
+        VERIFY(test::areWithinUlps(&ref[i], &data2[i], 1, 1) && "pcbrt");
+      }
+    }
+  };
+
+  // One special lane among regular ones, in each position.
+  for (const Case& c : special) {
+    for (int lane = 0; lane < PacketSize; ++lane) {
+      for (int i = 0; i < PacketSize; ++i) {
+        const Case& lane_case = (i == lane) ? c : regular[i];
+        data1[i] = lane_case.first;
+        ref[i] = lane_case.second;
+      }
+      check();
+    }
+  }
+  // Special lanes only, of every kind that fits.
+  for (size_t shift = 0; shift < special.size(); ++shift) {
+    for (int i = 0; i < PacketSize; ++i) {
+      const Case& lane_case = special[(shift + static_cast<size_t>(i)) % special.size()];
+      data1[i] = lane_case.first;
+      ref[i] = lane_case.second;
+    }
+    check();
+  }
+}
+
 // Arguments and their correctly rounded expm1, MPFR 4.2.2 at 256-bit precision, each at least 0.1 ulp from a rounding
 // tie: tiny arguments on both sides of the threshold below which x is returned, both sides of the points +-ln(2)/2
 // where the multiple of ln(2) in the reduction changes, and the ends of the range, where the result is -1 or near the
@@ -1818,6 +1899,7 @@ void packetmath_real() {
   EIGEN_ALIGN_TO_BOUNDARY(unpacket_traits<Packet>::alignment) Scalar ref[PacketSize * 4] = {};
 
   if (g_first_pass) packetmath_cbrt_accuracy<Scalar, Packet>();
+  if (g_first_pass) packetmath_cbrt_mixed_lanes<Scalar, Packet>();
   if (g_first_pass) packetmath_expm1_accuracy<Scalar, Packet>();
   if (g_first_pass) packetmath_hyperbolic_accuracy<Scalar, Packet>();
   if (g_first_pass) {
