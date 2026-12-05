@@ -11,6 +11,8 @@
 #ifndef EIGEN_ARPACKSUPPORT_MODULE_H
 #define EIGEN_ARPACKSUPPORT_MODULE_H
 
+#include <sstream>
+#include <locale>
 #include "../../Eigen/Core"
 
 /** \defgroup ArpackSupport_Module Arpack support module
