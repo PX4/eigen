@@ -176,10 +176,11 @@ EIGEN_LAPACK_FUNC(geqrf)
 
   Scalar* work = reinterpret_cast<Scalar*>(pwork);
   if (!query && k > 0) {
-    MatrixType A(reinterpret_cast<Scalar*>(pa), *m, *n, *lda);
+    MatrixType A_map(reinterpret_cast<Scalar*>(pa), *m, *n, *lda);
+    RefMatrixType A(A_map);
     CompactVectorType tau(reinterpret_cast<Scalar*>(ptau), k);
     // The kernel's temp takes N scalars, which LWORK >= N provides.
-    Eigen::internal::householder_qr_inplace_blocked<MatrixType, CompactVectorType>::run(
+    Eigen::internal::householder_qr_inplace_blocked<RefMatrixType, CompactVectorType>::run(
         A, tau, Eigen::internal::householder_qr_panel_width<Scalar>(*m, *n), work);
 #if ISCOMPLEX
     tau = tau.conjugate();

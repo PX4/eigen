@@ -115,7 +115,8 @@ EIGEN_LAPACK_FUNC(getri)
   if (*info > 0) return;
 
   const Eigen::Index size = *n;
-  MatrixType A(reinterpret_cast<Scalar *>(pa), size, size, *lda);
+  MatrixType A_map(reinterpret_cast<Scalar *>(pa), size, size, *lda);
+  RefMatrixType A(A_map);
   Eigen::Index nb = kGetriBlockSize;
   Eigen::Index iws = size;
   if (nb < size) {

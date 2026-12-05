@@ -88,6 +88,7 @@ using MatrixType =
     Eigen::Map<Eigen::Matrix<Scalar, Eigen::Dynamic, Eigen::Dynamic, Eigen::ColMajor>, 0, Eigen::OuterStride<>>;
 using ConstMatrixType =
     Eigen::Map<const Eigen::Matrix<Scalar, Eigen::Dynamic, Eigen::Dynamic, Eigen::ColMajor>, 0, Eigen::OuterStride<>>;
+using RefMatrixType = Eigen::Ref<PlainMatrixType, 0, Eigen::OuterStride<>>;
 using StridedVectorType = Eigen::Map<Eigen::Matrix<Scalar, Eigen::Dynamic, 1>, 0, Eigen::InnerStride<Eigen::Dynamic>>;
 using CompactVectorType = Eigen::Map<Eigen::Matrix<Scalar, Eigen::Dynamic, 1>>;
 

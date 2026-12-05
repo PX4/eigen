@@ -48,10 +48,11 @@ EIGEN_LAPACK_FUNC(trtri)
 
   if (*n == 0) return;
 
-  MatrixType A(reinterpret_cast<Scalar *>(pa), *n, *n, *lda);
+  MatrixType A_map(reinterpret_cast<Scalar *>(pa), *n, *n, *lda);
+  RefMatrixType A(A_map);
   const bool unit = DIAG(*diag) == UNIT;
   if (!unit) {
-    *info = first_zero_diagonal_entry(A);
+    *info = first_zero_diagonal_entry(A_map);
     if (*info > 0) return;
   }
 
@@ -87,7 +88,8 @@ EIGEN_LAPACK_FUNC(lauum)
 
   if (*n == 0) return;
 
-  MatrixType A(reinterpret_cast<Scalar *>(pa), *n, *n, *lda);
+  MatrixType A_map(reinterpret_cast<Scalar *>(pa), *n, *n, *lda);
+  RefMatrixType A(A_map);
   if (UPLO(*uplo) == UP)
     Eigen::internal::triangular_adjoint_square_in_place<Eigen::Upper>(A);
   else
